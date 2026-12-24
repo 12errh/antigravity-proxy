@@ -1,0 +1,25 @@
+[Unit]
+Description=Antigravity proxy
+Wants=network-online.target
+After=network-online.target
+# Keep trying forever rather than giving up after a few quick failures.
+StartLimitIntervalSec=0
+
+[Service]
+User=dragged
+WorkingDirectory=/home/dragged/development/antigravity-proxy/proxy
+Environment=PROXY_PORT=443 API_PORT=4000
+ExecStart=/usr/bin/node dist/index.js
+Restart=always
+RestartSec=2
+TimeoutStopSec=10
+
+# May bind port 443, but is otherwise an ordinary unprivileged process.
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target

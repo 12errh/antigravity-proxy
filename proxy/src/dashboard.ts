@@ -1,3 +1,4 @@
+import { atomicWrite } from './utils/atomic-write.js';
 import fs from 'fs';
 import path from 'path';
 import http from 'http';
@@ -242,7 +243,11 @@ function readEnv(): Record<string, string> {
 function writeEnv(updates: Record<string, string>): boolean {
   try {
     let raw = '';
-    try { raw = fs.readFileSync(USER_ENV_PATH, 'utf-8'); } catch { raw = '# Antigravity config\n'; }
+    try { raw = fs.readFileSync(USER_ENV_PATH, 'utf-8'); } catch (err: any) {
+      // Only a missing file may be replaced: otherwise saved keys would be lost.
+      if (err.code !== 'ENOENT') throw err;
+      raw = '# Antigravity config\n';
+    }
     for (const [k, v] of Object.entries(updates)) {
       if (/_API_KEY$/.test(k) && (!v || v.trim() === '' || v.includes('••'))) continue;
       const prefix = `${k}=`;
@@ -258,7 +263,7 @@ function writeEnv(updates: Record<string, string>): boolean {
       if (!found) lines.push(`${k}=${v}`);
       raw = lines.join('\n');
     }
-    fs.writeFileSync(USER_ENV_PATH, raw, 'utf-8');
+    atomicWrite(USER_ENV_PATH, raw);
     return true;
   } catch { return false; }
 }
@@ -273,7 +278,7 @@ function readModels(): Record<string, string> {
 function writeModels(models: Record<string, string>): boolean {
   try {
     const modelsPath = path.resolve(__dirname, '..', 'models.json');
-    fs.writeFileSync(modelsPath, JSON.stringify(models, null, 2), 'utf-8');
+    atomicWrite(modelsPath, JSON.stringify(models, null, 2));
     return true;
   } catch { return false; }
 }

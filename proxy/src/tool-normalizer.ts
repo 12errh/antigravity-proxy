@@ -228,8 +228,8 @@ export function normalizeToolCall(
   }
 
   // Step 3: Fill missing params with defaults (required AND optional with defaults)
-  // Skip Antigravity internal params (toolAction, toolSummary) — they are stripped
-  // by engine.ts before normalization and never sent by the model.
+  // Skip Antigravity internal params (toolAction, toolSummary) — only the
+  // model can write a meaningful value for them.
   const INTERNAL_PARAMS = new Set(['toolAction', 'toolSummary', 'ToolAction', 'ToolSummary']);
   for (const [paramName, paramDef] of Object.entries(schema.params)) {
     if (INTERNAL_PARAMS.has(paramName)) continue;

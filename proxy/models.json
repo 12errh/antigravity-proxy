@@ -1,15 +1,12 @@
 {
   "_routing_mode": "per-model-per-provider",
   "_global_provider_priority": [
-    "zen",
-    "nvidia",
-    "openrouter",
-    "google"
+    "openai"
   ],
   "_title_model": "gpt-oss-120b-medium",
   "_fallback_model": "",
-  "_default_provider": "nvidia",
-  "_default_model": "minimaxai/minimax-m3",
+  "_default_provider": "openai",
+  "_default_model": "deepseek-v4.1-flash-1214",
   "_compaction_enabled": true,
   "_compaction_threshold": 0.8,
   "_compaction_model": "",
@@ -24,49 +21,39 @@
     "deepseek-v4-flash-free": 128000,
     "mimo-v2.5-free": 128000,
     "north-mini-code-free": 64000,
-    "minimaxai/minimax-m3": 128000
+    "minimaxai/minimax-m3": 128000,
+    "deepseek-v4.1-flash-1214": 1048576
   },
   "_provider_models": {
     "gemini-3.5-flash": {
-      "zen": "mimo-v2.5-free"
-    },
-    "gemini-3.1-pro": {
-      "opencode-go": "deepseek-v4-pro",
-      "zen": [
-        "deepseek-v4-flash-free",
-        "mimo-v2.5-free"
-      ]
-    },
-    "claude-sonnet-4-6-thinking": {
-      "zen": "mimo-v2.5-free"
-    },
-    "claude-opus-4-6-thinking": {
-      "zen": "mimo-v2.5-free"
-    },
-    "gpt-oss-120b-medium": {
-      "nvidia": [
-        "minimaxai/minimax-m3",
-        "deepseek-v4-pro"
-      ]
+      "openai": "gemini-3.5-flash"
     },
     "gemini-3.5-flash-low": {
-      "zen": "deepseek-v4-flash-free"
+      "openai": "deepseek-v4.1-flash-1214"
     },
     "gemini-3.5-flash-extra-low": {
-      "nvidia": "minimaxai/minimax-m3"
+      "openai": "deepseek-v4.1-flash-1214"
     },
     "gemini-3-flash-agent": {
-      "zen": "north-mini-code-free"
+      "openai": "deepseek-v4.1-flash-1214"
+    },
+    "gemini-3.1-pro": {
+      "openai": "gemini-3.1-pro-preview"
     },
     "gemini-3.1-pro-low": {
-      "zen": "deepseek-v4-flash-free"
+      "openai": "deepseek-v4.1-flash-1214"
     },
     "gemini-3.1-pro-high": {
-      "zen": "north-mini-code-free"
+      "openai": "deepseek-v4.1-flash-1214"
     },
-    "default": {
-      "nvidia": "minimaxai/minimax-m3",
-      "zen": "muse-spark-1.3-contributor-free"
+    "claude-sonnet-4-6-thinking": {
+      "openai": "claude-sonnet-4.6"
+    },
+    "claude-opus-4-6-thinking": {
+      "openai": "claude-opus-4.6"
+    },
+    "gpt-oss-120b-medium": {
+      "openai": "gpt-oss-120b"
     }
   }
 }

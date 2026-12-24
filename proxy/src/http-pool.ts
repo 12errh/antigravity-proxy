@@ -36,11 +36,12 @@ class HttpPool {
     }
   }
 
+  /** Drops in-flight requests: waiting for long generations would stall shutdown. */
   async closeAll(): Promise<void> {
     this.closing = true;
     const entries = Array.from(this.agents.entries());
     this.agents.clear();
-    await Promise.allSettled(entries.map(([, a]) => a.close()));
+    await Promise.allSettled(entries.map(([, a]) => a.destroy()));
   }
 }
 

@@ -9,6 +9,10 @@ export function setContextWindow(model: string, tokens: number): void {
   manualOverrides.set(model, tokens);
 }
 
+export function hasContextWindow(model: string): boolean {
+  return manualOverrides.has(model) || [...contextWindows.keys()].some(key => model.startsWith(key));
+}
+
 export function getContextWindow(model: string): number {
   if (manualOverrides.has(model)) return manualOverrides.get(model)!;
   if (contextWindows.has(model)) return contextWindows.get(model)!;

@@ -133,10 +133,13 @@ export class OpenAICompatAdapter implements ModelAdapter {
       yield { type: 'text', content: text };
     }
 
+    // True once the provider said it was finished; otherwise the stream was cut off.
+    let finished = false;
     try {
-      while (true) {
+      read: while (true) {
         const { done, value } = await reader.read();
         if (done) break;
+        (config?.onActivity as (() => void) | undefined)?.();
         buffer += decoder.decode(value, { stream: true });
         const lines = buffer.split('\n');
         buffer = lines.pop() || '';
@@ -144,7 +147,7 @@ export class OpenAICompatAdapter implements ModelAdapter {
           const trimmed = line.trim();
           if (!trimmed.startsWith('data: ')) continue;
           const data = trimmed.slice(6).trim();
-          if (data === '[DONE]') return;
+          if (data === '[DONE]') { finished = true; break read; }
           let chunk: any;
           try { chunk = JSON.parse(data); } catch { continue; }
           // Capture session_id from OpenCode Go response (may appear on any chunk)
@@ -153,6 +156,7 @@ export class OpenAICompatAdapter implements ModelAdapter {
           }
           const choice = chunk.choices?.[0];
           if (!choice) continue;
+          if (choice.finish_reason) finished = true;
           const delta = choice.delta || {};
           // Universal reasoning extraction: check delta-level fields first
           const deltaReason = extractReasoning(delta);
@@ -181,12 +185,13 @@ export class OpenAICompatAdapter implements ModelAdapter {
           }
           if (choice.finish_reason === 'tool_calls') {
             for (const [, buf] of toolCallBuffers) {
-              yield { type: 'tool-call', name: buf.name || 'unknown', args: this.parseToolArgs(buf.arguments) };
+              yield { type: 'tool-call', name: buf.name || 'unknown', args: this.completeToolArgs(buf.name, buf.arguments) };
             }
             toolCallBuffers.clear();
           }
         }
       }
+      if (!finished) throw new Error(`[${this.provider}] stream ended before the response was complete`);
       // Flush any remaining think buffer on stream end
       if (thinkBuffer) {
         yield { type: 'thought', content: thinkBuffer, sessionId: capturedSessionId };
@@ -194,13 +199,24 @@ export class OpenAICompatAdapter implements ModelAdapter {
       }
       if (toolCallBuffers.size > 0) {
         for (const [, buf] of toolCallBuffers) {
-          yield { type: 'tool-call', name: buf.name || 'unknown', args: this.parseToolArgs(buf.arguments) };
+          yield { type: 'tool-call', name: buf.name || 'unknown', args: this.completeToolArgs(buf.name, buf.arguments) };
         }
         toolCallBuffers.clear();
       }
     } finally {
+      if (!finished) await reader.cancel().catch(() => {});
       reader.releaseLock();
     }
+  }
+
+  /** Running a tool with arguments that were cut off is worse than failing. */
+  private completeToolArgs(name: string | undefined, raw: string): Record<string, unknown> {
+    if (raw.trim()) {
+      try { JSON.parse(raw); } catch {
+        throw new Error(`[${this.provider}] incomplete arguments for tool ${name || 'unknown'}`);
+      }
+    }
+    return this.parseToolArgs(raw);
   }
 
   // Providers that support OpenAI-specific params like reasoning_effort
@@ -227,7 +243,9 @@ export class OpenAICompatAdapter implements ModelAdapter {
     // Reasoning effort: check explicit providerOptions first, then per-model config
     const explicitEffort = (config as any)?.providerOptions?.openai?.reasoningEffort;
     const perModelEffort = getEffortForModel(model);
-    const effort = explicitEffort || (perModelEffort && perModelEffort !== 'default' ? perModelEffort : null);
+    // lowEffort only lowers a configured effort: models without one may reject the parameter.
+    const effort = explicitEffort
+      || (perModelEffort && perModelEffort !== 'default' ? (config?.lowEffort ? 'low' : perModelEffort) : null);
     if (effort) body.reasoning_effort = effort;
     return body;
   }

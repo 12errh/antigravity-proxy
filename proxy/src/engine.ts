@@ -117,24 +117,21 @@ export function reloadRouter(): void {
 }
 
 /**
- * Normalize a tool call from an external LLM.
- * Uses the ToolNormalizer to fix names, params, types, and defaults.
- * Falls back to simple internal-param stripping if normalizer doesn't apply.
+ * Normalize a tool call from an external LLM (param names, types, defaults)
+ * against the tools declared in the SAME request. The registry is global and
+ * swarm agents stream concurrently, so re-register right before use: another
+ * request may have replaced its contents since this one started.
+ *
+ * toolAction/toolSummary are kept when the request declares them; Antigravity
+ * rejects calls that omit them. Undeclared params are still dropped.
  */
-const ANTIGRAVITY_INTERNAL_ONLY = new Set([
-  'toolAction', 'toolSummary', 'ToolAction', 'ToolSummary',
-]);
-
-function normalizeToolArgs(args: Record<string, unknown>, toolName: string): Record<string, unknown> {
-  // First: strip Antigravity internal params (these are injected by the runtime)
-  const cleaned: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(args)) {
-    if (!ANTIGRAVITY_INTERNAL_ONLY.has(key)) cleaned[key] = value;
-  }
-  if (Object.keys(cleaned).length === 0) return args;
-
-  // Second: run through the tool normalizer for schema-aware fixes
-  const result = normalizeToolCall(toolName, cleaned);
+export function normalizeToolArgs(
+  args: Record<string, unknown>,
+  toolName: string,
+  tools: MappedRequest['tools'],
+): Record<string, unknown> {
+  toolCapabilityRegistry.setDynamicTools(tools);
+  const result = normalizeToolCall(toolName, args);
   if (result.warnings) {
     logger.info(`[normalizer] ${result.warnings.join('; ')}`);
   }
@@ -164,15 +161,13 @@ export async function* streamResponse(
     });
 
   try {
-    // Sync per-request tools into the capability registry for normalization
-    toolCapabilityRegistry.setDynamicTools(mapped.tools);
-
     const gen = r.execute(providerIds, model, mapped.messages, mapped.tools as any, {
       maxTokens: mapped.maxTokens,
       temperature: mapped.temperature,
       topP: mapped.topP,
       stopSequences: mapped.stopSequences,
       providerOptions: mapped.providerOptions,
+      requestTimeoutMs: config.requestTimeoutMs,
     }, abortSignal, mapped.system);
 
     for await (const chunk of gen) {
@@ -185,7 +180,7 @@ export async function* streamResponse(
         yield { type: 'thought', content: chunk.content || '', provider: prov, resolvedModel: rmodel, sessionId: sid };
       } else if (chunk.type === 'tool-call') {
         const toolName = chunk.name || 'unknown';
-        yield { type: 'tool-call', name: toolName, args: normalizeToolArgs(chunk.args || {}, toolName), provider: prov, resolvedModel: rmodel };
+        yield { type: 'tool-call', name: toolName, args: normalizeToolArgs(chunk.args || {}, toolName, mapped.tools), provider: prov, resolvedModel: rmodel };
       } else if (chunk.type === 'attempt') {
         // A4: surface router's attempt events to the dashboard so failover
         // telemetry is visible. The downstream consumer in index.ts already

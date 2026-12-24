@@ -400,13 +400,12 @@ test('certutil presence is probed with command -v, not certutil -H (which exits 
 
 // ── index.ts: DNS + dual-stack ───────────────────────────────────────────────
 
-test('index.ts resolves DNS with a loopback guard and does not exit on failure', () => {
-  const indexTs = src('index.ts');
-  assert.match(indexTs, /isLoopbackAddress/, 'a loopback answer (our own hosts entry) must be rejected');
-  assert.match(indexTs, /dns\.promises\.lookup/, 'system resolver tried before public DNS');
-  assert.match(indexTs, /GOOGLE_BACKEND_IP/, 'manual escape hatch must be documented in the log line');
-  const dnsBlock = indexTs.match(/DNS resolution failed[\s\S]{0,400}/)?.[0] || '';
-  assert.ok(!dnsBlock.includes('process.exit'), 'DNS failure must not exit — the dashboard stays up');
+test('google-forward.ts resolves DNS with a loopback guard and never exits', () => {
+  const forwardTs = src('google-forward.ts');
+  assert.match(forwardTs, /!isLoopbackAddress\(ip\)/, 'a loopback answer (our own hosts entry) must be rejected');
+  assert.ok(forwardTs.indexOf('dns.promises.lookup') < forwardTs.indexOf('pub.resolve4'), 'system resolver tried before public DNS');
+  assert.match(forwardTs, /GOOGLE_BACKEND_IP/, 'manual escape hatch must exist');
+  assert.ok(!forwardTs.includes('process.exit'), 'DNS failure must not exit — the dashboard stays up');
 });
 
 test('index.ts binds both servers dual-stack via listenDualStack', () => {
@@ -474,8 +473,9 @@ test('sanitizeForwardHeaders strips hop-by-hop headers (h2 writeHead throw)', ()
 
 test('index.ts sanitizes forwarded headers and survives uncaught errors', () => {
   const indexTs = src('index.ts');
-  assert.match(indexTs, /sanitizeForwardHeaders\(proxyRes\.headers\)/, 'upstream response headers must be sanitized — transfer-encoding makes h2 writeHead throw');
-  assert.match(indexTs, /sanitizeForwardHeaders\(req\.headers\)/, 'inbound request headers must be sanitized before the upstream https request');
+  const forwardTs = src('google-forward.ts');
+  assert.match(forwardTs, /sanitizeForwardHeaders\(upstreamRes\.headers\)/, 'upstream response headers must be sanitized — transfer-encoding makes h2 writeHead throw');
+  assert.match(forwardTs, /sanitizeForwardHeaders\(req\.headers\)/, 'inbound request headers must be sanitized before the upstream https request');
   assert.match(indexTs, /process\.on\('uncaughtException'/, 'an unexpected throw must be logged, not a silent process death');
   assert.match(indexTs, /process\.on\('unhandledRejection'/);
 });

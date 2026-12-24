@@ -7,7 +7,8 @@ import { PROXY_DIR } from './paths.js';
 import { USER_CERTS_DIR, USER_CERT_FILE, USER_KEY_FILE, REAL_HOME, chownIfRoot, chownTreeIfRoot } from '../../data-paths.js';
 
 const CERT_DIR = USER_CERTS_DIR;
-const CERT_FILE = USER_CERT_FILE;
+/** Local CA that signed the server cert: this, not the leaf, goes in trust stores. */
+const CA_FILE = path.join(USER_CERTS_DIR, 'ca.pem');
 
 /**
  * Marker written after a successful trustCert(); lives next to the cert it
@@ -23,8 +24,16 @@ const NSS_NICKNAME = 'Antigravity Proxy';
 /** Path of the cert when installed into the system CA store (Linux). */
 const LINUX_SYSTEM_CERT = '/usr/local/share/ca-certificates/antigravity-proxy.crt';
 
+/** update-ca-trust anchor path: Arch uses /etc/ca-certificates, Fedora/RHEL /etc/pki. */
+const CA_TRUST_CERT = path.posix.join(
+  fs.existsSync('/etc/ca-certificates/trust-source/anchors')
+    ? '/etc/ca-certificates/trust-source/anchors'
+    : '/etc/pki/ca-trust/source/anchors',
+  'antigravity-proxy.crt',
+);
+
 export function certExists(): boolean {
-  return fs.existsSync(CERT_FILE) && fs.existsSync(KEY_FILE);
+  return [USER_CERT_FILE, CA_FILE, KEY_FILE].every(f => fs.existsSync(f));
 }
 
 export function generateCerts(): void {
@@ -42,7 +51,7 @@ export function generateCerts(): void {
 /** Read the local cert as PEM and return its DER bytes, or null. */
 function readCertDer(): Buffer | null {
   try {
-    const pem = fs.readFileSync(CERT_FILE, 'utf-8');
+    const pem = fs.readFileSync(CA_FILE, 'utf-8');
     const b64 = pem.split('\n').filter(l => !l.startsWith('-----') && l.trim()).join('');
     return Buffer.from(b64, 'base64');
   } catch {
@@ -192,7 +201,7 @@ function trustCertNss(): { ok: boolean; detail: string } {
     try {
       execFileSync('certutil', ['-d', `sql:${dbDir}`, '-D', '-n', NSS_NICKNAME], { stdio: 'ignore', timeout: 10000 });
     } catch { /* not present */ }
-    execFileSync('certutil', ['-d', `sql:${dbDir}`, '-A', '-t', 'C,,', '-n', NSS_NICKNAME, '-i', CERT_FILE], {
+    execFileSync('certutil', ['-d', `sql:${dbDir}`, '-A', '-t', 'C,,', '-n', NSS_NICKNAME, '-i', CA_FILE], {
       stdio: 'ignore', timeout: 15000,
     });
     // certutil ran as root when invoked via sudo — hand the NSS DB back to the
@@ -242,17 +251,17 @@ function linuxTrustManualHint(): string[] {
   const tool = detectLinuxTrustTool();
   if (tool === 'update-ca-certificates') {
     return [
-      `  sudo cp "${CERT_FILE}" ${LINUX_SYSTEM_CERT}`,
+      `  sudo cp "${CA_FILE}" ${LINUX_SYSTEM_CERT}`,
       '  sudo update-ca-certificates',
     ];
   }
   if (tool === 'update-ca-trust') {
     return [
-      `  sudo cp "${CERT_FILE}" /etc/pki/ca-trust/source/anchors/antigravity-proxy.crt`,
+      `  sudo cp "${CA_FILE}" ${CA_TRUST_CERT}`,
       '  sudo update-ca-trust',
     ];
   }
-  return [`  sudo trust anchor --store "${CERT_FILE}"`];
+  return [`  sudo trust anchor --store "${CA_FILE}"`];
 }
 
 function isCertInLinuxSystemStore(): boolean {
@@ -262,7 +271,7 @@ function isCertInLinuxSystemStore(): boolean {
 
   const candidates: string[] = [];
   if (tool === 'update-ca-certificates') candidates.push(LINUX_SYSTEM_CERT);
-  if (tool === 'update-ca-trust') candidates.push('/etc/pki/ca-trust/source/anchors/antigravity-proxy.crt');
+  if (tool === 'update-ca-trust') candidates.push(CA_TRUST_CERT);
   for (const c of candidates) {
     try {
       const pem = fs.readFileSync(c, 'utf-8');
@@ -279,14 +288,13 @@ function trustCertLinuxSystem(): boolean {
   if (tool === 'update-ca-certificates') {
     const dir = path.dirname(LINUX_SYSTEM_CERT);
     if (!fs.existsSync(dir)) return false;
-    return runSudo(['cp', CERT_FILE, LINUX_SYSTEM_CERT]) && runSudo(['update-ca-certificates']);
+    return runSudo(['cp', CA_FILE, LINUX_SYSTEM_CERT]) && runSudo(['update-ca-certificates']);
   }
   if (tool === 'update-ca-trust') {
-    const anchorDir = '/etc/pki/ca-trust/source/anchors';
-    return runSudo(['cp', CERT_FILE, path.join(anchorDir, 'antigravity-proxy.crt')]) && runSudo(['update-ca-trust']);
+    return runSudo(['cp', CA_FILE, CA_TRUST_CERT]) && runSudo(['update-ca-trust']);
   }
   if (tool === 'trust-anchor') {
-    return runSudo(['trust', 'anchor', '--store', CERT_FILE]);
+    return runSudo(['trust', 'anchor', '--store', CA_FILE]);
   }
   return false;
 }
@@ -345,18 +353,18 @@ export function trustCert(): void {
   if (p === 'win32') {
     try {
       execSync(
-        `powershell -NoProfile -Command "Import-Certificate -FilePath '${CERT_FILE}' -CertStoreLocation Cert:\\LocalMachine\\Root"`,
+        `powershell -NoProfile -Command "Import-Certificate -FilePath '${CA_FILE}' -CertStoreLocation Cert:\\LocalMachine\\Root"`,
         { stdio: 'pipe', timeout: 15000 },
       );
       return;
     } catch {
       try {
-        execSync(`certutil -addstore -f Root "${CERT_FILE}"`, { stdio: 'pipe', timeout: 15000 });
+        execSync(`certutil -addstore -f Root "${CA_FILE}"`, { stdio: 'pipe', timeout: 15000 });
         return;
       } catch {
         try {
           execSync(
-            `powershell -NoProfile -Command "Start-Process certutil -ArgumentList '-addstore','-f','Root','${CERT_FILE}' -Verb RunAs -Wait"`,
+            `powershell -NoProfile -Command "Start-Process certutil -ArgumentList '-addstore','-f','Root','${CA_FILE}' -Verb RunAs -Wait"`,
             { stdio: 'inherit', timeout: 30000 },
           );
           return;
@@ -369,7 +377,7 @@ export function trustCert(): void {
 
   if (p === 'darwin') {
     try {
-      execSync(`sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain "${CERT_FILE}"`, {
+      execSync(`sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain "${CA_FILE}"`, {
         stdio: 'inherit', timeout: 30000,
       });
     } catch {
@@ -405,7 +413,7 @@ export function trustCert(): void {
         'Certificate could not be fully trusted.',
         ...notes.map(n => `  - ${n}`),
         'To trust manually, run:',
-        `  certutil -d sql:$HOME/.pki/nssdb -A -t "C,," -n "${NSS_NICKNAME}" -i "${CERT_FILE}"`,
+        `  certutil -d sql:$HOME/.pki/nssdb -A -t "C,," -n "${NSS_NICKNAME}" -i "${CA_FILE}"`,
         ...linuxTrustManualHint(),
       ].join('\n'),
     );
@@ -439,9 +447,9 @@ export function untrustCert(): void {
       if (tool === 'update-ca-certificates') {
         runSudo(['rm', '-f', LINUX_SYSTEM_CERT]) && runSudo(['update-ca-certificates']);
       } else if (tool === 'update-ca-trust') {
-        runSudo(['rm', '-f', '/etc/pki/ca-trust/source/anchors/antigravity-proxy.crt']) && runSudo(['update-ca-trust']);
+        runSudo(['rm', '-f', CA_TRUST_CERT]) && runSudo(['update-ca-trust']);
       } else if (tool === 'trust-anchor') {
-        runSudo(['trust', 'anchor', '--remove', '--store', CERT_FILE]);
+        runSudo(['trust', 'anchor', '--remove', '--store', CA_FILE]);
       }
     }
   }
@@ -472,7 +480,7 @@ export function getCertInfo(): CertInfo {
 
     // Prefer Node's built-in X509 parser so this works without openssl (e.g. Windows).
     try {
-      const pem = fs.readFileSync(CERT_FILE, 'utf-8');
+      const pem = fs.readFileSync(CA_FILE, 'utf-8');
       const cert = new crypto.X509Certificate(pem);
       const validTo = new Date(cert.validTo);
       return {
@@ -499,9 +507,6 @@ const PROXY_HOSTS_ENTRIES = [
   '127.0.0.1 daily-cloudcode-pa.googleapis.com',
   '::1 cloudcode-pa.googleapis.com',
   '::1 daily-cloudcode-pa.googleapis.com',
-  '127.0.0.1 runtime.us-east-1.kiro.dev',
-  '127.0.0.1 kiro.dev',
-  '127.0.0.1 app.kiro.dev',
 ];
 
 const HOSTS_MARKER = '# Antigravity Proxy';

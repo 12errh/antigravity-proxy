@@ -17,6 +17,7 @@ import {
   buildSummarizationPrompt,
   compactIfNeeded,
   getCompactionConfig,
+  clearSummaryCache,
 } from '../src/compaction.js';
 import { Router } from '../src/router.js';
 import { ModelResolver } from '../src/models.js';
@@ -142,6 +143,7 @@ describe('Integration: Compaction Pipeline End-to-End', () => {
       else process.env[key] = val;
     }
     clearContextWindows();
+    clearSummaryCache();
   });
 
   it('compacts messages when over threshold using LLM summary', async () => {
@@ -511,6 +513,7 @@ describe('Integration: Compaction + Fallback Chain Combined', () => {
       else process.env[key] = val;
     }
     clearContextWindows();
+    clearSummaryCache();
   });
 
   it('compaction summary request goes through provider fallback', async () => {
@@ -643,7 +646,7 @@ describe('Integration: Compaction + Fallback Chain Combined', () => {
     process.env.COMPACTION_TAIL_TURNS = '1';
     process.env.COMPACTION_MODEL = 'my-custom-compaction-model';
 
-    loadContextWindowsFromModels({ 'my-custom-compaction-model': 200000 });
+    loadContextWindowsFromModels({ 'test-model': 200000, 'my-custom-compaction-model': 200000 });
 
     // 100 turns × 2 msgs × ~504 tokens each ≈ 100800 tokens > 10% of 200k
     const messages: OpenAIMessage[] = [];
@@ -660,7 +663,7 @@ describe('Integration: Compaction + Fallback Chain Combined', () => {
       provider: 'provider-a',
       async *stream(model: string): AsyncGenerator<StreamChunk> {
         callLog.push(model);
-        yield { type: 'text', content: 'custom model summary' };
+        yield { type: 'text', content: 'custom model summary'.padEnd(1200, '.') };
       },
     });
 
@@ -692,6 +695,7 @@ describe('Integration: Edge Cases', () => {
       else process.env[key] = val;
     }
     clearContextWindows();
+    clearSummaryCache();
   });
 
   it('selectMessagesToCompact preserves correct tail turns', () => {

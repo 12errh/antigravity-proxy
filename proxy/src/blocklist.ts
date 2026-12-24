@@ -1,3 +1,4 @@
+import { atomicWrite } from './utils/atomic-write.js';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -59,7 +60,7 @@ export function getBlocklist(): BlocklistData {
 export function saveBlocklist(data: BlocklistData): boolean {
   try {
     blocklist = { blockedProviders: data.blockedProviders || [], blockedModels: data.blockedModels || [], contentPatterns: data.contentPatterns || [] };
-    fs.writeFileSync(BLOCKLIST_PATH, JSON.stringify(blocklist, null, 2), 'utf-8');
+    atomicWrite(BLOCKLIST_PATH, JSON.stringify(blocklist, null, 2));
     logger.info('[blocklist] Saved');
     return true;
   } catch (e: any) {

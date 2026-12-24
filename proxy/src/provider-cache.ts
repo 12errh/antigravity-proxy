@@ -26,7 +26,12 @@ const PROVIDER_META: Record<string, { baseUrl: string; envKey: string }> = {
 };
 
 function getMeta(provider: string) {
-  return PROVIDER_META[provider] || DEFAULT_PROVIDER_CONFIGS[provider as keyof typeof DEFAULT_PROVIDER_CONFIGS];
+  const meta = PROVIDER_META[provider] || DEFAULT_PROVIDER_CONFIGS[provider as keyof typeof DEFAULT_PROVIDER_CONFIGS];
+  // Honour OPENAI_BASE_URL so a gateway key is never sent to api.openai.com.
+  if (provider === 'openai' && process.env.OPENAI_BASE_URL) {
+    return { ...meta, baseUrl: process.env.OPENAI_BASE_URL.replace(/\/+$/, '') };
+  }
+  return meta;
 }
 
 export async function fetchProviderModels(provider: string, apiKey?: string, force = false): Promise<CachedModels> {

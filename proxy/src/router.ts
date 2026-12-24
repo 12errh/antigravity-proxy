@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from 'node:timers/promises';
 import { logger } from './logger.js';
 import { config } from './config.js';
 import type { ProviderConfig, ProviderId } from './adapter.js';
@@ -24,11 +25,11 @@ const DEFAULT_OPTIONS: RouterOptions = { retries: 10, backoffMs: 1000 };
 export type ProviderErrorClass = 'retry' | 'failover';
 
 // Matched first: these are always worth backing off and retrying.
-const RETRYABLE_PATTERNS = [/429/, /rate_limit/i, /413/, /Request too large/i, /API error 5\d\d/, /timeout/i, /timed out/i, /fetch failed/i, /ECONN/i, /socket hang up/i, /Too Many Requests/];
+const RETRYABLE_PATTERNS = [/429/, /rate_limit/i, /413(?!: Request Entity Too Large)/, /Request too large/i, /API error 5\d\d/, /timeout/i, /timed out/i, /fetch failed/i, /ECONN/i, /socket hang up/i, /Too Many Requests/];
 
 // Only reached when nothing retryable matched: the same request can never
 // succeed, so fail over immediately instead of burning latency/quota/money.
-const DETERMINISTIC_PATTERNS = [/API error 400/, /API error 401/, /API error 403/, /API error 404/, /API error 410/, /which this proxy does not support/, /FreeUsageLimitError/];
+const DETERMINISTIC_PATTERNS = [/Request Entity Too Large/, /API error 400/, /API error 401/, /API error 403/, /API error 404/, /API error 410/, /which this proxy does not support/, /FreeUsageLimitError/];
 
 /**
  * Classify a provider failure as retryable (429/5xx/network — back off and
@@ -44,6 +45,43 @@ export function classifyProviderError(message: string): ProviderErrorClass {
 /** Account/billing failures need human action in the provider console. */
 export function isAccountFailure(message: string): boolean {
   return /CreditsError|Insufficient balance|billing|RegionError|DataPolicyError|opt in/i.test(message || '');
+}
+
+/**
+ * Stream from an adapter, giving up only when no data arrives for the timeout.
+ * A total-time limit would kill long but healthy generations.
+ */
+async function* streamWithIdleTimeout(
+  adapter: ModelAdapter,
+  model: string,
+  messages: OpenAIMessage[],
+  tools: Record<string, unknown> | undefined,
+  config: Record<string, unknown> | undefined,
+  signal: AbortSignal | undefined,
+  system: string | undefined,
+): AsyncGenerator<StreamChunk> {
+  const timeoutMs = (config?.requestTimeoutMs as number) || 300000; // 5 minutes default
+  const timeoutController = new AbortController();
+  let timeoutId: NodeJS.Timeout | undefined;
+  const onActivity = () => {
+    clearTimeout(timeoutId);
+    timeoutId = setTimeout(() => timeoutController.abort(), timeoutMs);
+  };
+  const combined = signal ? AbortSignal.any([signal, timeoutController.signal]) : timeoutController.signal;
+  onActivity();
+  try {
+    for await (const chunk of adapter.stream(model, messages, tools, { ...config, onActivity }, combined, system)) {
+      onActivity();
+      yield chunk;
+    }
+  } catch (err) {
+    if (timeoutController.signal.aborted && !signal?.aborted) {
+      throw new Error(`[${adapter.provider}] timed out: no data for ${timeoutMs / 1000}s`);
+    }
+    throw err;
+  } finally {
+    clearTimeout(timeoutId);
+  }
 }
 
 export class Router {
@@ -80,17 +118,6 @@ export class Router {
     signal?: AbortSignal,
     system?: string,
   ): AsyncGenerator<StreamChunk & { provider?: string; resolvedModel?: string }> {
-    // Create server-side timeout signal
-    const timeoutMs = (config?.requestTimeoutMs as number) || 300000; // 5 minutes default
-    const timeoutController = new AbortController();
-    const timeoutId = setTimeout(() => timeoutController.abort(), timeoutMs);
-
-    // Combine with client abort signal
-    const combinedSignal = signal
-      ? AbortSignal.any([signal, timeoutController.signal])
-      : timeoutController.signal;
-
-    try {
     // Determine candidate providers based on routing mode
     let candidates: ProviderId[];
     const routingMode = this.modelResolver.routingMode;
@@ -194,16 +221,18 @@ export class Router {
         for (let attempt = 0; attempt <= perProviderRetries; attempt++) {
           yield { type: 'attempt', provider: providerId, resolvedModel, attempt: attempt + 1, status: attempt === 0 ? 'trying' : 'retrying', ...(isFallbackModel ? { modelFallback: true } : {}) };
           try {
-            const gen = adapter.stream(resolvedModel, messages, tools, config, combinedSignal, system);
+            const gen = streamWithIdleTimeout(adapter, resolvedModel, messages, tools, config, signal, system);
             for await (const chunk of gen) {
               if (chunk.type === 'error') throw new Error(chunk.content || 'provider error');
-              hasStreamedData = true;
+              // Repeated thinking is harmless on a retry; repeated answers are not.
+              if (chunk.type !== 'thought') hasStreamedData = true;
               yield { ...chunk, provider: providerId, resolvedModel };
             }
+            if (!hasStreamedData && attempt === 0 && perProviderRetries > 0) throw new Error('empty response');
             logger.info(`[router] ${providerId} succeeded with ${resolvedModel}`);
             return;
           } catch (err: any) {
-            if (combinedSignal.aborted) throw err;
+            if (signal?.aborted) throw err;
 
             // Mid-stream failure prevents retrying the same model (would duplicate content)
             if (hasStreamedData) {
@@ -246,7 +275,7 @@ export class Router {
                 ? Math.min(10000 * Math.pow(2, attempt), 60000)
                 : this.options.backoffMs * Math.pow(2, attempt);
               logger.warn(`[router] ${providerId} ${resolvedModel} attempt ${attempt + 1}/${perProviderRetries + 1} failed, retry in ${waitMs}ms: ${err.message}`);
-              await new Promise(r => setTimeout(r, waitMs));
+              await sleep(waitMs, undefined, { signal });
             } else {
               logger.warn(`[router] ${providerId} model ${resolvedModel} exhausted: ${err.message}`);
               fireFailoverWebhook(providerId, resolvedModel, err.message, 'failover');
@@ -339,16 +368,18 @@ export class Router {
             yield { type: 'attempt', provider: providerId, resolvedModel, attempt: attempt + 1, status: attempt === 0 ? 'trying' : 'retrying', fallback: true, ...(isFallbackModel ? { modelFallback: true } : {}) };
             let hasStreamedData = false;
             try {
-              const gen = adapter.stream(resolvedModel, messages, tools, config, combinedSignal, system);
+              const gen = streamWithIdleTimeout(adapter, resolvedModel, messages, tools, config, signal, system);
               for await (const chunk of gen) {
                 if (chunk.type === 'error') throw new Error(chunk.content || 'provider error');
-                hasStreamedData = true;
+                // Repeated thinking is harmless on a retry; repeated answers are not.
+              if (chunk.type !== 'thought') hasStreamedData = true;
                 yield { ...chunk, provider: providerId, resolvedModel };
               }
+              if (!hasStreamedData && attempt === 0 && fallbackRetries > 0) throw new Error('empty response');
               logger.info(`[router] ${providerId} succeeded with ${resolvedModel} (fallback)`);
               return;
             } catch (err: any) {
-              if (combinedSignal.aborted) throw err;
+              if (signal?.aborted) throw err;
               if (hasStreamedData) {
                 logger.error(`[router] ${providerId} (fallback) model ${resolvedModel} failed mid-stream — failing over: ${err.message}`);
                 fireFailoverWebhook(providerId, resolvedModel, err.message, 'failover');
@@ -386,7 +417,7 @@ export class Router {
                 const isRateLimit = err.message.includes('429') || err.message.includes('rate_limit') || err.message.includes('413') || err.message.includes('Request too large');
                 const waitMs = isRateLimit ? Math.min(10000 * Math.pow(2, attempt), 60000) : this.options.backoffMs * Math.pow(2, attempt);
                 logger.warn(`[router] ${providerId} ${resolvedModel} (fallback) attempt ${attempt + 1}/${fallbackRetries + 1} failed, retry in ${waitMs}ms: ${err.message}`);
-                await new Promise(r => setTimeout(r, waitMs));
+                await sleep(waitMs, undefined, { signal });
               } else {
                 logger.warn(`[router] ${providerId} model ${resolvedModel} (fallback) exhausted: ${err.message}`);
                 fireFailoverWebhook(providerId, resolvedModel, err.message, 'failover');
@@ -402,9 +433,6 @@ export class Router {
     }
 
     yield { type: 'error', content: `All providers failed: ${lastError || 'unknown'}` };
-    } finally {
-      clearTimeout(timeoutId);
-    }
   }
 }
 

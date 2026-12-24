@@ -9,6 +9,7 @@
  * Applied in the OpenAI adapter when building the request body.
  */
 
+import { atomicWrite } from './utils/atomic-write.js';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -95,7 +96,7 @@ function loadFromDisk(): void {
 
 function saveToDisk(): boolean {
   try {
-    fs.writeFileSync(CONFIG_PATH, JSON.stringify(_config, null, 2), 'utf-8');
+    atomicWrite(CONFIG_PATH, JSON.stringify(_config, null, 2));
     return true;
   } catch (e: any) {
     logger.error('[reasoning-effort] Failed to save config: ' + e.message);

@@ -17,43 +17,62 @@ if (!fs.existsSync(certsDir)) {
   console.log(`Created directory: ${certsDir}`);
 }
 
-const keys = forge.pki.rsa.generateKeyPair(2048);
-
-const cert = forge.pki.createCertificate();
-cert.publicKey = keys.publicKey;
-cert.serialNumber = '01' + forge.util.bytesToHex(forge.random.getBytesSync(15));
-
+const DNS_NAMES = ['localhost', 'cloudcode-pa.googleapis.com', 'daily-cloudcode-pa.googleapis.com'];
 const now = new Date();
-cert.validity.notBefore = new Date(now.getTime() - 86400000);
-cert.validity.notAfter = new Date(now.getTime() + 365 * 86400000);
 
-const attrs = [{ name: 'commonName', value: 'localhost' }];
-cert.setSubject(attrs);
-cert.setIssuer(attrs);
+function makeCert(publicKey, subject, issuer, signingKey, extensions) {
+  const c = forge.pki.createCertificate();
+  c.publicKey = publicKey;
+  c.serialNumber = '01' + forge.util.bytesToHex(forge.random.getBytesSync(15));
+  c.validity.notBefore = new Date(now.getTime() - 86400000);
+  c.validity.notAfter = new Date(now.getTime() + 365 * 86400000);
+  c.setSubject([{ name: 'commonName', value: subject }]);
+  c.setIssuer([{ name: 'commonName', value: issuer }]);
+  c.setExtensions(extensions);
+  c.sign(signingKey, forge.md.sha256.create());
+  return c;
+}
 
-cert.setExtensions([
+// Name constraints: the CA is only valid for the hostnames the proxy serves.
+const { asn1 } = forge;
+const nameConstraints = asn1.create(asn1.Class.UNIVERSAL, asn1.Type.SEQUENCE, true, [
+  asn1.create(asn1.Class.CONTEXT_SPECIFIC, 0, true, [
+    ...DNS_NAMES.map(n => [2, n]),
+    [7, '\x7f\x00\x00\x01\xff\xff\xff\xff'],
+    [7, '\x00'.repeat(15) + '\x01' + '\xff'.repeat(16)],
+  ].map(([type, value]) => asn1.create(asn1.Class.UNIVERSAL, asn1.Type.SEQUENCE, true, [
+    asn1.create(asn1.Class.CONTEXT_SPECIFIC, type, false, value),
+  ]))),
+]);
+
+// Throwaway CA. Its private key is never written to disk, so nothing else can
+// be signed with it once this script exits.
+const CA_NAME = 'localhost (Antigravity Proxy CA)';
+const caKeys = forge.pki.rsa.generateKeyPair(2048);
+const caCert = makeCert(caKeys.publicKey, CA_NAME, CA_NAME, caKeys.privateKey, [
+  { name: 'basicConstraints', cA: true, pathLenConstraint: 0, critical: true },
+  { name: 'keyUsage', keyCertSign: true, critical: true },
+  { id: '2.5.29.30', critical: true, value: asn1.toDer(nameConstraints).getBytes() },
+]);
+
+const keys = forge.pki.rsa.generateKeyPair(2048);
+const cert = makeCert(keys.publicKey, 'localhost', CA_NAME, caKeys.privateKey, [
   { name: 'basicConstraints', cA: false },
-  { name: 'keyUsage', keyCertSign: true, digitalSignature: true, keyEncipherment: true },
+  { name: 'keyUsage', digitalSignature: true, keyEncipherment: true, critical: true },
   { name: 'extKeyUsage', serverAuth: true },
   {
     name: 'subjectAltName',
     altNames: [
-      { type: 2, value: 'localhost' },
-      { type: 2, value: 'cloudcode-pa.googleapis.com' },
-      { type: 2, value: 'daily-cloudcode-pa.googleapis.com' },
+      ...DNS_NAMES.map(value => ({ type: 2, value })),
       { type: 7, ip: '127.0.0.1' },
       { type: 7, ip: '::1' },
     ],
   },
 ]);
 
-cert.sign(keys.privateKey, forge.md.sha256.create());
-
-const certPem = forge.pki.certificateToPem(cert);
-const keyPem = forge.pki.privateKeyToPem(keys.privateKey);
-
-fs.writeFileSync(path.join(certsDir, 'cert.pem'), certPem);
-fs.writeFileSync(path.join(certsDir, 'key.pem'), keyPem, { mode: 0o600 });
+fs.writeFileSync(path.join(certsDir, 'ca.pem'), forge.pki.certificateToPem(caCert));
+fs.writeFileSync(path.join(certsDir, 'cert.pem'), forge.pki.certificateToPem(cert));
+fs.writeFileSync(path.join(certsDir, 'key.pem'), forge.pki.privateKeyToPem(keys.privateKey), { mode: 0o600 });
 
 console.log('TLS certs generated:');
 console.log(`  cert: ${path.join(certsDir, 'cert.pem')}`);

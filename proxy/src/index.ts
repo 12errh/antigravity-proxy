@@ -1,15 +1,12 @@
 import fs from 'fs';
 import path from 'path';
 import http from 'http';
-import https from 'https';
 import http2 from 'http2';
-import dns from 'dns';
 import net from 'net';
 import { randomUUID } from 'crypto';
 import { fileURLToPath } from 'url';
 import { config } from './config.js';
 import { logger } from './logger.js';
-import { sanitizeForwardHeaders } from './forward-headers.js';
 import { validateApiKey } from './auth.js';
 import { streamResponse, saveReasoning, injectReasoning, extractConvId, reloadRouter, getRouter } from './engine.js';
 import { mapContentsToMessages, mapTools, mapGenerationConfig } from './mapper.js';
@@ -22,6 +19,7 @@ import { checkRateLimit, recordRequest, setRateLimitConfig } from './rate-limite
 import { checkBlocked } from './blocklist.js';
 import { scanLocalProviders } from './local-discovery.js';
 import { installAgentContext } from './install-context.js';
+import { decodeBody } from './utils/decode-body.js';
 import { USER_CERT_FILE, USER_KEY_FILE, USER_DATA_DIR, chownTreeIfRoot } from './data-paths.js';
 import { getWorkspaceContextEnvelope, wrapToolResultForContextFile, isWorkspaceContextFile } from './workspace-context.js';
 import { getSessionId, setSessionId } from './session-store.js';
@@ -30,12 +28,12 @@ import { findEndpointMismatches } from './opencode-endpoints.js';
 import { safeWrite } from './utils/safe-write.js';
 import { formatErrorResponse } from './utils/error-response.js';
 import { injectContext } from './context-injector.js';
+import { backend, forwardToGoogle, isLoopbackAddress } from './google-forward.js';
 import { compactIfNeeded } from './compaction.js';
 import { loadContextWindowsFromModels } from './context-windows.js';
 import type { Content, Tool, GenerationConfig } from './types.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-let backendIp = '';
 
 // Set workspace root so antigravity-context.ts can inject it into the system prompt.
 // If WORKSPACE_ROOT is not set via env/dashboard, default to the repo root.
@@ -85,32 +83,6 @@ function readAgentContextFull(): string | null {
   return null;
 }
 
-function isLoopbackAddress(ip: string): boolean {
-  return ip === '::1' || ip.startsWith('127.');
-}
-
-async function resolveBackend(hostname: string): Promise<string> {
-  if (process.env.GOOGLE_BACKEND_IP) return process.env.GOOGLE_BACKEND_IP;
-  const { Resolver } = await import('dns/promises');
-
-  // Try the system resolver first: it respects /etc/hosts, systemd-resolved and
-  // split-horizon/VPN DNS, which the hardcoded public resolvers ignore. A
-  // loopback answer means our own hosts-file routing entry is installed —
-  // forwarding there would make the proxy loop back into itself, so that
-  // answer is rejected and public DNS is used instead.
-  try {
-    const sys = await dns.promises.lookup(hostname, { family: 4 });
-    if (sys?.address && !isLoopbackAddress(sys.address)) return sys.address;
-  } catch {
-    // System resolver unavailable — fall through to public resolvers.
-  }
-
-  const r = new Resolver();
-  r.setServers(['8.8.8.8', '1.1.1.1']);
-  const [ip] = await r.resolve4(hostname);
-  return ip;
-}
-
 /**
  * Bind a server dual-stack so IPv4 (127.0.0.1) and IPv6 (::1) clients both
  * connect. `::` with the default `ipv6Only: false` accepts both on
@@ -136,6 +108,10 @@ function listenDualStack(
     server.removeListener('error', onListenError);
     server.on('error', onError);
     onListening();
+  });
+  // Local use only: drop LAN clients before any TLS/HTTP parsing.
+  server.prependListener('connection', (socket: net.Socket) => {
+    if (!isLoopbackAddress(socket.remoteAddress ?? '')) socket.destroy();
   });
   server.listen(port, '::');
 }
@@ -170,22 +146,7 @@ function port4000Handler(req: http.IncomingMessage, res: http.ServerResponse): v
     dashboardHandler(req, res);
     return;
   }
-  const hostname = 'cloudcode-pa.googleapis.com';
-  logger.debug('REST forward', { method: req.method, path: pathname });
-  const proxyReq = https.request(
-    { hostname: backendIp, port: 443, path: req.url, method: req.method, servername: hostname, rejectUnauthorized: true, headers: { ...sanitizeForwardHeaders(req.headers), host: hostname } },
-    (proxyRes) => {
-      // HTTP/2 forbids HTTP/1 connection headers in responses (transfer-encoding,
-      // connection, …); writeHead throws on them and would crash the process.
-      res.writeHead(proxyRes.statusCode || 200, sanitizeForwardHeaders(proxyRes.headers));
-      proxyRes.pipe(res);
-    },
-  );
-  proxyReq.on('error', (err) => {
-    logger.error('REST forward error', { path: pathname, error: err.message });
-    if (!res.headersSent) { res.writeHead(502); res.end(`Proxy error: ${err.message}`); }
-  });
-  req.pipe(proxyReq);
+  void forwardToGoogle(req, res);
 }
 
 function genGoogleId(): string {
@@ -243,7 +204,8 @@ function stripSystemContext(text: string): string {
     // Match Windows path: d:\path\to\project or /path/to/project
     const pathMatch = userInfoMatch[1].match(/([A-Za-z]:\\[\w\\.\-]+|\/[\w/.\-]+)/);
     if (pathMatch) {
-      workspacePath = pathMatch[1];
+      // The path may end a sentence: don't swallow its full stop.
+      workspacePath = pathMatch[1].replace(/\.+$/, '');
     }
   }
 
@@ -389,10 +351,13 @@ const GROUNDING_METADATA = { groundingChunks: [], groundingSupports: [] };
 async function handleStreamGenerate(req: http2.Http2ServerRequest, res: http2.Http2ServerResponse, body: Buffer): Promise<void> {
   let request: any;
   try {
-    request = JSON.parse(body.toString('utf-8'));
+    request = JSON.parse(decodeBody(body, req.headers['content-encoding']).toString('utf-8'));
   } catch {
     // JSON parse failed — return error (can't forward since body was already consumed)
-    logger.error('Failed to parse request body');
+    logger.error('Failed to parse request body', {
+      contentType: req.headers['content-type'],
+      contentEncoding: req.headers['content-encoding'], bytes: body.length, magic: body.subarray(0, 4).toString('hex'),
+    });
     if (!res.headersSent) {
       res.writeHead(400, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ error: { message: 'Invalid request body', code: 400 } }));
@@ -671,7 +636,7 @@ async function handleStreamGenerate(req: http2.Http2ServerRequest, res: http2.Ht
   } catch (err: any) {
     // If the client disconnected (user clicked stop), abort the response silently.
     // Do NOT send an error event — the UI already closed the connection.
-    if (abortController.signal.aborted || err.name === 'AbortError') {
+    if (abortController.signal.aborted) {
       logger.info(`<<< Aborted by client: ${req.url}`);
       if (lastAttemptedProvider) recordRequest(lastAttemptedProvider);
       requestStore.push({
@@ -711,60 +676,6 @@ async function handleStreamGenerate(req: http2.Http2ServerRequest, res: http2.Ht
       // Stream already closed — nothing to do
     }
   }
-}
-
-// Forward any request to real Google — streaming, no body buffering
-async function forwardToGoogle(
-  req: http2.Http2ServerRequest,
-  res: http2.Http2ServerResponse,
-): Promise<void> {
-  const url = req.url || '/';
-  const method = req.method || 'GET';
-  const host = req.headers[':authority'] as string || req.headers.host as string || '';
-  const hostname = host?.toLowerCase().includes('daily-cloudcode')
-    ? 'daily-cloudcode-pa.googleapis.com' : 'cloudcode-pa.googleapis.com';
-
-  logger.debug(`  FWD ${method} ${url} → ${hostname}`, { host });
-
-  const h1Headers = sanitizeForwardHeaders(req.headers);
-  delete h1Headers['host'];
-  h1Headers['host'] = hostname;
-
-  const proxyReq = https.request(
-    {
-      hostname: backendIp,
-      port: 443,
-      path: url,
-      method,
-      servername: hostname,
-      rejectUnauthorized: true,
-      headers: h1Headers,
-      // Disable response buffering for streaming
-      timeout: config.requestTimeoutMs,
-    },
-    (proxyRes) => {
-      res.writeHead(proxyRes.statusCode || 200, sanitizeForwardHeaders(proxyRes.headers));
-
-      // Stream response — do NOT pipe (pipe buffers). Forward chunk by chunk.
-      proxyRes.on('data', (chunk: Buffer) => {
-        res.write(chunk);
-      });
-      proxyRes.on('end', () => { res.end(); });
-      proxyRes.on('error', (err) => {
-        logger.error('Forward response error', { url, error: err.message });
-        if (!res.writableEnded) res.end();
-      });
-    },
-  );
-
-  // Stream request body — do NOT collect first
-  proxyReq.on('error', (err) => {
-    logger.error('Forward error', { url, error: err.message });
-    if (!res.headersSent) { res.writeHead(502); res.end(`Proxy error: ${err.message}`); }
-  });
-
-  // Pipe request body directly (streaming, no buffering)
-  req.pipe(proxyReq);
 }
 
 // Main TLS handler
@@ -859,15 +770,12 @@ async function main(): Promise<void> {
 
   if (!validateApiKey()) process.exit(1);
 
-  try {
-    backendIp = await resolveBackend('cloudcode-pa.googleapis.com');
-    logger.info('Google backend resolved', { ip: backendIp });
-  } catch (e: any) {
-    logger.error('DNS resolution failed', { error: e.message });
-    logger.error('Interception is disabled until the backend resolves. Set GOOGLE_BACKEND_IP=<ip> in .env to skip DNS.');
-    // Keep serving the dashboard instead of exiting: on networks where public
-    // DNS is blocked an exit here made `antigravity start` look like a crash.
-  }
+  // Only a warm-up: each forward resolves (and re-resolves) on demand, so
+  // starting before the network is up is fine.
+  backend.get('cloudcode-pa.googleapis.com').then(
+    ip => logger.info('Google backend resolved', { ip }),
+    err => logger.warn('Google not reachable yet, will retry on demand', { error: err.message }),
+  );
 
   // HTTP server on port 4000 (dashboard + language_server init calls)
   const restServer = http.createServer(port4000Handler);
@@ -918,6 +826,9 @@ async function main(): Promise<void> {
       } else {
         logger.error('TLS server error', { error: err.message });
       }
+      // Without this port nothing works. Exit so the supervisor retries, rather
+      // than looking alive; the delay lets the log line reach disk.
+      if (!tlsServer.listening) setTimeout(() => process.exit(1), 200);
     });
   } else {
     logger.warn(`TLS certs missing — run: antigravity certs generate (expected ${certPath})`);
@@ -946,6 +857,7 @@ async function main(): Promise<void> {
 }
 
 async function shutdown(): Promise<void> {
+  setTimeout(() => process.exit(0), 3000).unref();
   logger.info('Shutdown');
   db.chownDbFiles();
   await httpPool.closeAll();

@@ -9,7 +9,8 @@
  *   tsx test/run.ts <pattern>  (e.g., `tsx test/run.ts google` to run a subset)
  */
 
-import { readdirSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
@@ -36,8 +37,14 @@ const args = ['--import', 'tsx', '--test', ...testFiles.map((f) => join(__dirnam
 
 console.log(`> node ${args.join(' ')}\n`);
 
-const child = spawn(process.execPath, args, { stdio: 'inherit' });
-child.on('exit', (code) => process.exit(code ?? 0));
+// Some tests rewrite ~/.antigravity/.env: give them a throwaway home so they can
+// never touch the real API keys or logs.
+const home = mkdtempSync(join(tmpdir(), 'antigravity-test-home-'));
+const child = spawn(process.execPath, args, { stdio: 'inherit', env: { ...process.env, HOME: home, USERPROFILE: home } });
+child.on('exit', (code) => {
+  rmSync(home, { recursive: true, force: true });
+  process.exit(code ?? 1);
+});
 child.on('error', (err) => {
   console.error('Failed to start node:', err);
   process.exit(1);

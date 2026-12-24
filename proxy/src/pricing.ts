@@ -1,3 +1,4 @@
+import { atomicWrite } from './utils/atomic-write.js';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -85,7 +86,7 @@ export function savePricing(data: PricingData): boolean {
     pricingData = data;
     const m = data['$meta'] as PricingMeta | undefined;
     if (m) meta = m;
-    fs.writeFileSync(pricingPath, JSON.stringify(data, null, 2), 'utf-8');
+    atomicWrite(pricingPath, JSON.stringify(data, null, 2));
     return true;
   } catch { return false; }
 }

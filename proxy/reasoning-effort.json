@@ -8,6 +8,7 @@
     "gpt-oss-120b-medium": "max",
     "glm-5.2": "high",
     "glm-5.1": "high",
-    "kimi-k2.7-code": "high"
+    "kimi-k2.7-code": "high",
+    "deepseek-v4.1-flash-1214": "high"
   }
 }

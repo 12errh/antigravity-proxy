@@ -37,13 +37,13 @@ export class ModelResolver {
   }
 
   load(): void {
-    this.flatMap = {};
-    this.providerMap = {};
-
     try {
       if (fs.existsSync(MODELS_PATH)) {
         const raw = fs.readFileSync(MODELS_PATH, 'utf-8');
         const file = JSON.parse(raw);
+        // Only drop the current mappings once the new file is known to be valid.
+        this.flatMap = {};
+        this.providerMap = {};
         if (file._provider_models) {
           this.providerMap = file._provider_models;
         }
@@ -81,7 +81,9 @@ export class ModelResolver {
           if (!k.startsWith('_')) this.flatMap[k] = String(v);
         }
       }
-    } catch { /* use defaults */ }
+    } catch (err: any) {
+      console.error(`[models] ${MODELS_PATH} is unreadable, keeping current mappings: ${err.message}`);
+    }
   }
 
   reload(): void {

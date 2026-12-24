@@ -263,7 +263,9 @@ export function getStats(todayOnly?: boolean): { totalRequests: number; totalTok
            COALESCE(SUM(CASE WHEN type = 'error' THEN 1 ELSE 0 END),0) as errors,
            COALESCE(SUM(cost),0) as total_cost
     FROM requests${dateFilter}
-  `).get() as any;
+  `).get() as any
+    // No row when the SQLite native module is unavailable (no-op database).
+    ?? { totalRequests: 0, totalTokens: 0, prompt_tokens: 0, output_tokens: 0, totalToolCalls: 0, errors: 0, total_cost: 0 };
   row.requests = row.totalRequests;
   return row;
 }
