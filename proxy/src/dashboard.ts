@@ -26,6 +26,29 @@ import {
   getReasoningLabel, REASONING_EFFORT_PATTERNS, reload as reloadReasoningEffort,
   type ReasoningEffort,
 } from './reasoning-effort.js';
+import {
+  beginClaudeOAuthLogin,
+  clearClaudeOAuthCredential,
+  getClaudeOAuthStatus,
+  hasClaudeOAuthCredential,
+  type ClaudeOAuthLoginSession,
+} from './claude-oauth.js';
+
+interface PendingClaudeLogin {
+  session: ClaudeOAuthLoginSession;
+  createdAt: number;
+}
+
+let pendingClaudeLogin: PendingClaudeLogin | null = null;
+
+function cleanupPendingClaudeLogin(): void {
+  if (!pendingClaudeLogin) return;
+  // Drop sessions older than 15 minutes so a forgotten login can't leak a port.
+  if (Date.now() - pendingClaudeLogin.createdAt > 15 * 60 * 1000) {
+    try { pendingClaudeLogin.session.close(); } catch { /* ignore */ }
+    pendingClaudeLogin = null;
+  }
+}
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -230,6 +253,7 @@ function readEnv(): Record<string, string> {
     'WORKSPACE_CONTEXT_ENVELOPE',
     'RATE_LIMIT_GLOBAL', 'RATE_LIMIT_PROVIDER', 'RATE_LIMIT_WINDOW_MS',
     'LOG_MAX_SIZE_MB', 'LOG_MAX_FILES', 'LOG_MAX_AGE_DAYS',
+    'CLAUDE_OAUTH_BASE_URL',
   ];
   for (const key of KNOWN_ENV_KEYS) {
     if (process.env[key] !== undefined) {
@@ -418,6 +442,89 @@ export function createDashboardHandler(): (req: http.IncomingMessage, res: http.
       return;
     }
 
+    // ---- Claude OAuth (Claude Code subscription) login ----
+    if (url.pathname === '/api/claude-oauth/status' && method === 'GET') {
+      cleanupPendingClaudeLogin();
+      jsonResp(res, {
+        ...getClaudeOAuthStatus(),
+        pending: !!pendingClaudeLogin,
+      });
+      return;
+    }
+
+    if (url.pathname === '/api/claude-oauth/start' && method === 'POST') {
+      collectBody(req).then(async body => {
+        try {
+          cleanupPendingClaudeLogin();
+          if (pendingClaudeLogin) {
+            try { pendingClaudeLogin.session.close(); } catch { /* ignore */ }
+            pendingClaudeLogin = null;
+          }
+          let headless = false;
+          try {
+            const parsed = body ? JSON.parse(body) : {};
+            headless = !!parsed?.headless;
+          } catch { /* default browser mode */ }
+          const session = await beginClaudeOAuthLogin({ mode: headless ? 'copy_code' : 'browser' });
+          pendingClaudeLogin = { session, createdAt: Date.now() };
+          session.wait().then(() => {
+            if (pendingClaudeLogin?.session === session) pendingClaudeLogin = null;
+            try { config.reload(); reloadRouter(); } catch { /* ignore */ }
+            logger.info('[dashboard] Claude OAuth sign-in complete; router reloaded');
+          }).catch(() => {
+            if (pendingClaudeLogin?.session === session) pendingClaudeLogin = null;
+          });
+          jsonResp(res, {
+            ok: true,
+            url: session.url,
+            mode: session.mode,
+            redirectUri: session.redirectUri,
+          });
+        } catch (e: any) {
+          jsonResp(res, { ok: false, error: e.message || String(e) }, 500);
+        }
+      }).catch(e => jsonResp(res, { error: e.message }, 400));
+      return;
+    }
+
+    if (url.pathname === '/api/claude-oauth/code' && method === 'POST') {
+      collectBody(req).then(async body => {
+        cleanupPendingClaudeLogin();
+        if (!pendingClaudeLogin) {
+          jsonResp(res, { ok: false, error: 'No sign-in in progress — start one first' }, 409);
+          return;
+        }
+        try {
+          const { input } = JSON.parse(body || '{}');
+          if (typeof input !== 'string' || !input.trim()) {
+            jsonResp(res, { ok: false, error: 'input required' }, 400);
+            return;
+          }
+          const session = pendingClaudeLogin.session;
+          await session.submitCode(input);
+          if (pendingClaudeLogin?.session === session) pendingClaudeLogin = null;
+          try { session.close(); } catch { /* ignore */ }
+          try { config.reload(); reloadRouter(); } catch { /* ignore */ }
+          jsonResp(res, { ok: true, status: getClaudeOAuthStatus() });
+        } catch (e: any) {
+          jsonResp(res, { ok: false, error: e.message || String(e) }, 400);
+        }
+      }).catch(e => jsonResp(res, { error: e.message }, 400));
+      return;
+    }
+
+    if (url.pathname === '/api/claude-oauth/logout' && method === 'POST') {
+      cleanupPendingClaudeLogin();
+      if (pendingClaudeLogin) {
+        try { pendingClaudeLogin.session.close(); } catch { /* ignore */ }
+        pendingClaudeLogin = null;
+      }
+      clearClaudeOAuthCredential();
+      try { config.reload(); reloadRouter(); } catch { /* ignore */ }
+      jsonResp(res, { ok: true, status: getClaudeOAuthStatus() });
+      return;
+    }
+
     // Cert info endpoint
     if (url.pathname === '/api/cert' && method === 'GET') {
       const certPath = USER_CERT_FILE;
@@ -535,7 +642,8 @@ export function createDashboardHandler(): (req: http.IncomingMessage, res: http.
         failoverWebhookUrl: config.failoverWebhookUrl || '',
         contextStripMode: config.contextStripMode,
         providerPriority: config.providerPriority,
-        providers: config.providers.map(p => ({ id: p.id, priority: p.priority, hasKey: !!p.apiKey, enabled: p.enabled })),
+        providers: config.providers.map(p => ({ id: p.id, priority: p.priority, hasKey: !!p.apiKey || (p.id === 'claude-oauth' && hasClaudeOAuthCredential()), enabled: p.enabled })),
+        claudeOAuth: getClaudeOAuthStatus(),
         env: { PROVIDER: env.PROVIDER, LOG_LEVEL: env.LOG_LEVEL, PROXY_PORT: env.PROXY_PORT, API_PORT: env.API_PORT, PROVIDER_PRIORITY: env.PROVIDER_PRIORITY, PROXY_RETRIES: env.PROXY_RETRIES, PROXY_BACKOFF_MS: env.PROXY_BACKOFF_MS, NVIDIA_API_KEY: maskKey(env.NVIDIA_API_KEY), OPENROUTER_API_KEY: maskKey(env.OPENROUTER_API_KEY), ANTHROPIC_API_KEY: maskKey(env.ANTHROPIC_API_KEY), OPENAI_API_KEY: maskKey(env.OPENAI_API_KEY), GROQ_API_KEY: maskKey(env.GROQ_API_KEY), GOOGLE_API_KEY: maskKey(env.GOOGLE_API_KEY), OPENCODE_API_KEY: maskKey(env.OPENCODE_API_KEY), CONTEXT_STRIP_MODE: env.CONTEXT_STRIP_MODE || 'passthrough' },
         stats,
       });

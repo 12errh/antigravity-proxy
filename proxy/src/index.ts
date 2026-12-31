@@ -9,7 +9,7 @@ import { config } from './config.js';
 import { logger } from './logger.js';
 import { validateApiKey } from './auth.js';
 import { streamResponse, saveReasoning, injectReasoning, extractConvId, reloadRouter, getRouter } from './engine.js';
-import { mapContentsToMessages, mapTools, mapGenerationConfig } from './mapper.js';
+import { mapContentsToMessages, mapTools, mapGenerationConfig, limitInlineImages } from './mapper.js';
 import { requestStore } from './request-store.js';
 import { createDashboardHandler } from './dashboard.js';
 import * as db from './db.js';
@@ -30,6 +30,7 @@ import { formatErrorResponse } from './utils/error-response.js';
 import { injectContext } from './context-injector.js';
 import { backend, forwardToGoogle, isLoopbackAddress } from './google-forward.js';
 import { compactIfNeeded } from './compaction.js';
+import { estimateMessageTokens, estimateToolTokens } from './token-estimator.js';
 import { loadContextWindowsFromModels } from './context-windows.js';
 import type { Content, Tool, GenerationConfig } from './types.js';
 
@@ -182,7 +183,8 @@ function stripInlineContext(contents: Content[]): Content[] {
       if (requestMatch) kept.push(requestMatch[1]);
       if (metaMatch) kept.push(metaMatch[1]);
       if (kept.length > 0) {
-        filtered.push({ role: 'user', parts: [{ text: kept.join('\n') }] });
+        const media = (c.parts || []).filter((p: any) => p.inlineData || p.fileData);
+        filtered.push({ role: 'user', parts: [{ text: kept.join('\n') }, ...media] });
       }
     }
   }
@@ -405,9 +407,8 @@ async function handleStreamGenerate(req: http2.Http2ServerRequest, res: http2.Ht
     wrapContextFileToolResults(contents, AGENT_CONTEXT_PATH);
   }
   // Antigravity sends "systemInstruction" (camelCase) — try both snake_case and camelCase
-  const rawSystemText = inner.system_instruction?.parts?.[0]?.text
-    || inner.systemInstruction?.parts?.[0]?.text
-    || '';
+  const rawSystemText = ((inner.system_instruction || inner.systemInstruction)?.parts || [])
+    .map((p: any) => p.text || '').filter(Boolean).join('\n\n');
   const systemInstruction = isPassthrough
     ? rawSystemText
     : stripSystemContext(rawSystemText);
@@ -439,17 +440,18 @@ async function handleStreamGenerate(req: http2.Http2ServerRequest, res: http2.Ht
     mapped.messages = compacted.messages;
     logger.info(`[compaction] Context compacted: ${mapped.messages.length} messages`);
   }
+  // After compaction, whose summary cache is keyed by the unmodified messages.
+  mapped.messages = limitInlineImages(mapped.messages);
 
   // Calculate actual tokens being sent to provider (post-stripping + post-injection)
-  const actualPromptText = JSON.stringify({ system: mapped.system, messages: mapped.messages, tools: mapped.tools });
-  const actualPromptTokens = estTokens(actualPromptText);
+  // (mapped.system is already in mapped.messages as a system message)
+  const contentsTokens = estimateMessageTokens(mapped.messages);
+  const actualPromptTokens = Math.max(1, contentsTokens + estimateToolTokens(mapped.tools));
 
   // Diagnostic: log token breakdown
   const systemTokens = mapped.system ? Math.round(mapped.system.length / 4) : 0;
   const toolsJson = mapped.tools ? JSON.stringify(mapped.tools) : '';
   const toolsTokens = Math.round(toolsJson.length / 4);
-  const contentsJson = JSON.stringify(mapped.messages);
-  const contentsTokens = Math.round(contentsJson.length / 4);
   const toolCount = mapped.tools ? Object.keys(mapped.tools).length : 0;
   logger.info(`[token-breakdown] system: ${systemTokens} tokens, tools: ${toolsTokens} tokens (${toolCount} tools), contents: ${contentsTokens} tokens, total input: ~${systemTokens + toolsTokens + contentsTokens} tokens`);
 
@@ -515,6 +517,7 @@ async function handleStreamGenerate(req: http2.Http2ServerRequest, res: http2.Ht
     let thoughtText = '';
     const toolCalls: { name: string; args: Record<string, unknown> }[] = [];
 
+    let cutOff = false;
     let usedProvider = '';
     let usedModel = '';
     const failoverEvents: any[] = [];
@@ -528,6 +531,10 @@ async function handleStreamGenerate(req: http2.Http2ServerRequest, res: http2.Ht
         const ap = (chunk as any).provider as string;
         if (ap) lastAttemptedProvider = ap;
         failoverEvents.push({ provider: (chunk as any).provider, model: (chunk as any).resolvedModel, attempt: (chunk as any).attempt, status: (chunk as any).status });
+        continue;
+      }
+      if (chunk.type === 'done') {
+        cutOff = chunk.finishReason === 'MAX_TOKENS';
         continue;
       }
       if ((chunk as any).provider) usedProvider = (chunk as any).provider;
@@ -586,7 +593,7 @@ async function handleStreamGenerate(req: http2.Http2ServerRequest, res: http2.Ht
     recordRequest(usedProvider);
 
     // Save reasoning_content for this conversation so it can be injected on the next request
-    if (thoughtText) saveReasoning(convId, thoughtText);
+    saveReasoning(convId, thoughtText, fullText, toolCalls.map(tc => tc.name));
 
     // Store session_id from OpenCode Go response for context cache on next turn
     if (capturedSessionId && capturedSessionId !== storedSessionId) {
@@ -601,7 +608,8 @@ async function handleStreamGenerate(req: http2.Http2ServerRequest, res: http2.Ht
     const candidate: any = {
       index: 0, content: { role: 'model', parts: finalParts },
       safetyRatings: SAFETY_RATINGS, groundingMetadata: GROUNDING_METADATA,
-      finishReason: 'STOP',
+      // With complete tool calls the client can carry on as usual.
+      finishReason: cutOff && toolCalls.length === 0 ? 'MAX_TOKENS' : 'STOP',
     };
     try {
       safeWrite(res, `data: ${JSON.stringify({

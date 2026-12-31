@@ -3,6 +3,7 @@ import type { OpenAIMessage } from '../mapper.js';
 import type { StreamChunk, ModelAdapter } from './types.js';
 import { poolFetch } from '../http-pool.js';
 import { parseToolArgs } from '../utils/parse-tool-args.js';
+import type { StoredThinkingBlock } from '../thinking-store.js';
 
 export class AnthropicAdapter implements ModelAdapter {
   provider = 'anthropic';
@@ -67,12 +68,20 @@ export class AnthropicAdapter implements ModelAdapter {
     const reader = response.body!.getReader();
     const decoder = new TextDecoder();
     let buffer = '';
-    let isThinking = false;
     // B10: track per-block state in a Map keyed by event.index so that
     // multiple parallel tool_use blocks in the same response don't overwrite
     // each other. Anthropic's SSE protocol assigns a unique `index` to each
     // content_block_start/delta/stop triplet.
     const toolBlocks = new Map<number, { name: string; args: string }>();
+    // Thinking/redacted_thinking blocks, keyed by index, so their signatures
+    // can be handed back to subclasses (Claude OAuth needs them for replay).
+    const thinkingBlocks = new Map<number, StoredThinkingBlock>();
+    // Diagnostics: when the stream ends without yielding any content, record
+    // the event histogram + stop_reason so an "empty response" is diagnosable.
+    const eventCounts: Record<string, number> = {};
+    let lastStopReason: string | undefined;
+    let lastRefusalDetail: string | undefined;
+    let yieldedContent = false;
 
     try {
       while (true) {
@@ -89,40 +98,81 @@ export class AnthropicAdapter implements ModelAdapter {
           if (data === '[DONE]') { yield { type: 'done' }; return; }
           let event: any;
           try { event = JSON.parse(data); } catch { continue; }
+          eventCounts[String(event?.type ?? '?')] = (eventCounts[String(event?.type ?? '?')] ?? 0) + 1;
+
+          if (event.type === 'error') {
+            const message = event.error?.message || event.message || 'stream error';
+            throw new Error(`[${this.provider}] stream error: ${message}`);
+          }
+          if (event.type === 'message_delta' && event.delta?.stop_reason) {
+            lastStopReason = String(event.delta.stop_reason);
+            const details = event.delta.stop_details;
+            if (details?.type === 'refusal' || details?.category || details?.explanation) {
+              lastRefusalDetail = [details.category, details.explanation].filter(Boolean).join(': ');
+            }
+          }
 
           if (event.type === 'content_block_start') {
-            if (event.content_block?.type === 'thinking') {
-              isThinking = true;
-              if (event.content_block.thinking) {
-                yield { type: 'thought', content: event.content_block.thinking };
+            const cb = event.content_block;
+            if (cb?.type === 'thinking' && typeof event.index === 'number') {
+              thinkingBlocks.set(event.index, {
+                type: 'thinking',
+                thinking: cb.thinking || '',
+                signature: cb.signature || '',
+              });
+              if (cb.thinking) {
+                yield { type: 'thought', content: cb.thinking };
               }
             }
-            if (event.content_block?.type === 'tool_use' && typeof event.index === 'number') {
+            if (cb?.type === 'redacted_thinking' && typeof event.index === 'number') {
+              thinkingBlocks.set(event.index, {
+                type: 'redacted_thinking',
+                data: cb.data || '',
+              });
+              yield { type: 'thought', content: '[Reasoning redacted]' };
+            }
+            if (cb?.type === 'tool_use' && typeof event.index === 'number') {
               toolBlocks.set(event.index, {
-                name: event.content_block.name || '',
+                name: cb.name || '',
                 args: '',
               });
             }
           }
           if (event.type === 'content_block_delta') {
-            if (event.delta?.type === 'thinking' && event.delta.thinking) {
-              yield { type: 'thought', content: event.delta.thinking };
+            const delta = event.delta;
+            if ((delta?.type === 'thinking_delta' || delta?.type === 'thinking') && typeof delta.thinking === 'string') {
+              if (typeof event.index === 'number') {
+                const block = thinkingBlocks.get(event.index);
+                if (block) block.thinking = (block.thinking || '') + delta.thinking;
+              }
+              if (delta.thinking) yield { type: 'thought', content: delta.thinking };
             }
-            if (event.delta?.text) {
-              yield { type: 'text', content: event.delta.text };
+            if (delta?.type === 'signature_delta' && typeof delta.signature === 'string' && typeof event.index === 'number') {
+              const block = thinkingBlocks.get(event.index);
+              if (block) block.signature = (block.signature || '') + delta.signature;
             }
-            if (event.delta?.partial_json && typeof event.index === 'number') {
+            if (delta?.text) {
+              yieldedContent = true;
+              yield { type: 'text', content: delta.text };
+            }
+            if (delta?.partial_json && typeof event.index === 'number') {
               const block = toolBlocks.get(event.index);
-              if (block) block.args += event.delta.partial_json;
+              if (block) block.args += delta.partial_json;
             }
           }
           if (event.type === 'content_block_stop') {
-            if (isThinking) {
-              isThinking = false;
-            }
             if (typeof event.index === 'number') {
+              const thinking = thinkingBlocks.get(event.index);
+              if (thinking) {
+                const onThinkingBlock = (config as any)?.onThinkingBlock;
+                if (typeof onThinkingBlock === 'function') {
+                  onThinkingBlock(thinking);
+                }
+                thinkingBlocks.delete(event.index);
+              }
               const block = toolBlocks.get(event.index);
               if (block) {
+                yieldedContent = true;
                 yield { type: 'tool-call', name: block.name, args: this.parseToolArgs(block.args) };
                 toolBlocks.delete(event.index);
               }
@@ -132,6 +182,21 @@ export class AnthropicAdapter implements ModelAdapter {
       }
     } finally {
       reader.releaseLock();
+    }
+    if (yieldedContent && lastStopReason === 'max_tokens') yield { type: 'done', finishReason: 'MAX_TOKENS' };
+    if (!yieldedContent) {
+      logger.warn(`[${this.provider}] stream ended with no -> text/tool content`, {
+        model,
+        stopReason: lastStopReason,
+        events: eventCounts,
+      });
+      // Safety refusals come back as a content-free stream with
+      // stop_reason=refusal. Surface an error so the router can fail over
+      // instead of returning an empty response the client loops on.
+      if (lastStopReason === 'refusal') {
+        const detail = lastRefusalDetail ? ` (${lastRefusalDetail})` : '';
+        throw new Error(`[${this.provider}] model refused (stop_reason=refusal)${detail}`);
+      }
     }
   }
 
@@ -180,17 +245,46 @@ export class AnthropicAdapter implements ModelAdapter {
     return body;
   }
 
-  protected convertMessages(messages: OpenAIMessage[]): any[] {
+  protected convertMessages(
+    messages: OpenAIMessage[],
+    thinkingBlocks?: Map<number, StoredThinkingBlock[]>,
+  ): any[] {
     const result: any[] = [];
-    for (const m of messages) {
+    // Anthropic requires all tool_result blocks for a turn in a single user
+    // message; consecutive OpenAI `tool` messages are merged into it.
+    let pendingToolResultUser: { role: 'user'; content: any[] } | null = null;
+    for (let i = 0; i < messages.length; i++) {
+      const m = messages[i];
       if (m.role === 'tool') {
-        result.push({
-          role: 'user',
-          content: [{ type: 'tool_result', tool_use_id: m.tool_call_id || '', content: typeof m.content === 'string' ? m.content : '' }],
-        });
-      } else if (m.tool_calls && m.tool_calls.length > 0) {
+        const block = {
+          type: 'tool_result',
+          tool_use_id: m.tool_call_id || '',
+          content: typeof m.content === 'string' ? m.content : '',
+        };
+        if (pendingToolResultUser) {
+          pendingToolResultUser.content.push(block);
+        } else {
+          pendingToolResultUser = { role: 'user', content: [block] };
+          result.push(pendingToolResultUser);
+        }
+        continue;
+      }
+      pendingToolResultUser = null;
+      if (m.tool_calls && m.tool_calls.length > 0) {
         const content: any[] = [];
-        if (m.content) content.push({ type: 'text', text: typeof m.content === 'string' ? m.content : '' });
+        const thinking = thinkingBlocks?.get(i);
+        if (thinking && thinking.length > 0) {
+          content.push(...thinking.map(b => this.toAnthropicThinkingBlock(b)));
+        }
+        if (m.content) {
+          if (typeof m.content === 'string') {
+            if (m.content) content.push({ type: 'text', text: m.content });
+          } else if (Array.isArray(m.content)) {
+            for (const p of m.content) {
+              if (p.type === 'text' && p.text) content.push({ type: 'text', text: p.text });
+            }
+          }
+        }
         for (const tc of m.tool_calls) {
           content.push({
             type: 'tool_use',
@@ -200,30 +294,47 @@ export class AnthropicAdapter implements ModelAdapter {
           });
         }
         result.push({ role: 'assistant', content });
-      } else {
-        if (Array.isArray(m.content)) {
-          const blocks: any[] = [];
-          for (const p of m.content) {
-            if (p.type === 'image_url' && p.image_url?.url) {
-              const url = p.image_url.url;
-              const m2 = url.match(/^data:([^;]+);base64,(.+)$/);
-              if (m2) {
-                blocks.push({ type: 'image', source: { type: 'base64', media_type: m2[1], data: m2[2] } });
-              } else if (/^(https?:|file:)/i.test(url)) {
-                blocks.push({ type: 'image', source: { type: 'url', url } });
-              }
-            } else if (p.type === 'text' && p.text) {
-              blocks.push({ type: 'text', text: p.text });
-            } else if (typeof p === 'string') {
-              blocks.push({ type: 'text', text: p });
+      } else if (Array.isArray(m.content)) {
+        const blocks: any[] = [];
+        const thinking = thinkingBlocks?.get(i);
+        if (thinking && thinking.length > 0) {
+          blocks.push(...thinking.map(b => this.toAnthropicThinkingBlock(b)));
+        }
+        for (const p of m.content) {
+          if (p.type === 'image_url' && p.image_url?.url) {
+            const url = p.image_url.url;
+            const m2 = url.match(/^data:([^;]+);base64,(.+)$/);
+            if (m2) {
+              blocks.push({ type: 'image', source: { type: 'base64', media_type: m2[1], data: m2[2] } });
+            } else if (/^(https?:|file:)/i.test(url)) {
+              blocks.push({ type: 'image', source: { type: 'url', url } });
             }
+          } else if (p.type === 'text' && p.text) {
+            blocks.push({ type: 'text', text: p.text });
+          } else if (typeof p === 'string') {
+            blocks.push({ type: 'text', text: p });
           }
-          if (blocks.length > 0) { result.push({ role: m.role as string, content: blocks }); continue; }
+        }
+        if (blocks.length > 0) { result.push({ role: m.role as string, content: blocks }); continue; }
+      } else {
+        const thinking = thinkingBlocks?.get(i);
+        if (thinking && thinking.length > 0 && m.content) {
+          const blocks = thinking.map(b => this.toAnthropicThinkingBlock(b));
+          blocks.push({ type: 'text', text: typeof m.content === 'string' ? m.content : '' });
+          result.push({ role: m.role as string, content: blocks });
+          continue;
         }
         result.push({ role: m.role as string, content: typeof m.content === 'string' ? m.content : '' });
       }
     }
     return result;
+  }
+
+  protected toAnthropicThinkingBlock(b: StoredThinkingBlock): any {
+    if (b.type === 'redacted_thinking') {
+      return { type: 'redacted_thinking', data: b.data || '' };
+    }
+    return { type: 'thinking', thinking: b.thinking || '', signature: b.signature || '' };
   }
 
   protected async fetchResponse(body: Record<string, unknown>, signal?: AbortSignal, config?: Record<string, unknown>): Promise<Response> {

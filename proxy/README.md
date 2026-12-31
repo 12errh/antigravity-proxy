@@ -178,9 +178,46 @@ graph TD
 | **OpenAI** | Cloud API | `OPENAI_API_KEY` | GPT-4o, o-series |
 | **Groq** | Cloud API | `GROQ_API_KEY` | Ultra-fast LPU inference |
 | **Anthropic** | Cloud API | `ANTHROPIC_API_KEY` | Claude 3.x / 4.x |
+| **Claude OAuth** | Claude Code subscription | `antigravity login` (no API key) | Claude Pro/Max OAuth — Opus/Sonnet 5.5 + 4.x |
 | **Google Gemini** | Cloud API | `GOOGLE_API_KEY` | Gemini 2.5 Pro/Flash |
 | **OpenCode Zen** | Cloud gateway | `OPENCODE_API_KEY` | Claude, GPT, Gemini, Grok, Kimi, GLM — one key |
 | **OpenCode Go** | Cloud gateway | `OPENCODE_GO_API_KEY` | DeepSeek, Qwen, MiniMax, GLM, Kimi, MiMo — $10/mo |
+
+### Claude OAuth (Claude Code subscription)
+
+Use your Claude Pro/Max subscription (the same OAuth flow Claude Code and the pi harness use)
+without an API key. Tokens are stored separately in `~/.antigravity/claude-oauth.json` and
+refresh automatically; your Claude Code login in `~/.claude/.credentials.json` is untouched.
+
+```bash
+antigravity login              # browser login (loopback callback on localhost:53692)
+antigravity login --headless   # copy-code login for SSH / no-browser machines
+antigravity logout             # remove stored OAuth tokens
+```
+
+You can also sign in from the dashboard **Config → Claude OAuth** section. Once signed in,
+map Antigravity's model aliases to the `claude-oauth` provider in `models.json`. By default
+the current Gemini 4 lineup is routed as:
+
+```json
+{
+  "_provider_models": {
+    "gemini-helium-high":      { "openai": "deepseek-v4.1-flash-1214" },
+    "gemini-4-hydrogen-xhigh": { "claude-oauth": "claude-opus-5-6" },
+    "gemini-4-hydrogen-high":  { "claude-oauth": "claude-opus-5-6" }
+  }
+}
+```
+
+The effort suffix (`-low` / `-medium` / `-high` / `-xhigh`) is forwarded to Claude as the
+adaptive thinking effort, so `gemini-4-hydrogen-xhigh` runs Opus 5.6 at extra-high effort.
+No `-4-` prefix is used for Helium (`gemini-helium-*`); Hydrogen/Carbon/Neon use
+`gemini-4-hydrogen-*`, `gemini-4-carbon-*`, `gemini-4-neon-*`.
+
+Add `claude-oauth` to `PROVIDER_PRIORITY` if you also want it in the global failover chain.
+The adapter sends Antigravity's native tools unchanged, uses adaptive thinking with the
+effort encoded in the model alias (`-low` / `-medium` / `-high` / `-max`), and replays signed
+thinking blocks across tool loops so multi-turn tool use works like Claude Code.
 
 ### Local Inference
 
@@ -333,7 +370,7 @@ graph TD
 
 ```env
 # Provider priority (first = primary)
-PROVIDER_PRIORITY=openrouter,nvidia,zen
+PROVIDER_PRIORITY=openrouter,nvidia,zen,claude-oauth
 
 # API keys
 OPENROUTER_API_KEY=sk-or-v1-...

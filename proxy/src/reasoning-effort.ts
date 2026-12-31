@@ -123,6 +123,14 @@ export function getEffortForModel(resolvedModel: string): ReasoningEffort | null
   return _config.models[resolvedModel] || null;
 }
 
+/** Effort requested by the client, unless it is only our default and the model has its own setting. */
+export function getExplicitEffort(config: any, model: string): string | undefined {
+  const requested = config?.providerOptions?.openai;
+  const configured = getEffortForModel(model);
+  if (requested?.isDefaultEffort && configured && configured !== 'default') return undefined;
+  return requested?.reasoningEffort;
+}
+
 export function reload(): void {
   loadFromDisk();
 }

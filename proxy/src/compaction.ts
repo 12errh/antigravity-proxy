@@ -203,7 +203,14 @@ export async function compactIfNeeded(
 
   logger.info(`[compaction] Compaction needed for model ${model} (window: ${contextWindow}, max: ${cfg.maxTokens})`);
 
-  const { toCompact, toPreserve } = selectMessagesToCompact(messages, cfg.tailTurns);
+  let tailTurns = cfg.tailTurns;
+  let { toCompact, toPreserve } = selectMessagesToCompact(messages, tailTurns);
+  // A tail near the limit would trigger compaction again on the next request.
+  const tailTooBig = () => needsCompaction(system, toPreserve, tools, contextWindow, cfg.threshold / 2, cfg.maxTokens / 2);
+  while (tailTurns > DEFAULT_TAIL_TURNS && tailTooBig()) {
+    tailTurns = Math.max(DEFAULT_TAIL_TURNS, Math.floor(tailTurns / 2));
+    ({ toCompact, toPreserve } = selectMessagesToCompact(messages, tailTurns));
+  }
   if (toCompact.length === 0) return { ...mapped, messages };
 
   const compactionModel = cfg.model || model;
@@ -234,7 +241,7 @@ export async function compactIfNeeded(
     logger.warn(`[compaction] LLM summarization failed, falling back to truncation: ${err.message}`);
     // Keep as much recent history as fits in half the limit.
     let kept = toPreserve;
-    for (let turns = cfg.tailTurns * 2; turns < messages.length; turns *= 2) {
+    for (let turns = tailTurns * 2; turns < messages.length; turns *= 2) {
       const longer = selectMessagesToCompact(messages, turns).toPreserve;
       if (exceeds(longer, cfg.maxTokens / 2)) break;
       kept = longer;

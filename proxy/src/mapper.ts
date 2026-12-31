@@ -51,7 +51,7 @@ export interface MappedRequest {
   topP?: number;
   topK?: number;
   stopSequences?: string[];
-  providerOptions?: { openai?: { reasoningEffort?: string } };
+  providerOptions?: { openai?: { reasoningEffort?: string; isDefaultEffort?: boolean } };
 }
 
 export interface MappedConfig {
@@ -60,7 +60,7 @@ export interface MappedConfig {
   topP?: number;
   topK?: number;
   stopSequences?: string[];
-  providerOptions?: { openai?: { reasoningEffort?: string } };
+  providerOptions?: { openai?: { reasoningEffort?: string; isDefaultEffort?: boolean } };
 }
 
 function callId(name: string, idx: number): string {
@@ -165,9 +165,26 @@ export function mapContentsToMessages(contents: Content[], systemInstruction?: s
   let callIndex = 0;
   const recentCallIds: Map<string, string[]> = new Map();
 
+  // Tool messages are text-only in most APIs, so media returned by tools, and text
+  // sent alongside the results, follow in a user message. It waits until every parallel tool result has been sent:
+  // nothing may come between those.
+  let toolMedia: OpenAIContentPart[] = [];
+  const flushToolMedia = () => {
+    if (toolMedia.length > 0) {
+      const onlyText = toolMedia.every(p => p.type === 'text');
+      messages.push({
+        role: 'user',
+        content: onlyText ? toolMedia.map(p => (p as OpenAITextPart).text).join('\n') : toolMedia,
+      });
+    }
+    toolMedia = [];
+  };
+
   for (const content of contents) {
     const role = content.role === 'model' ? 'assistant' : content.role as OpenAIMessage['role'];
     const parts = content.parts || (Array.isArray(content.content) ? content.content : []);
+
+    if (!parts.some((p: any) => p.functionResponse || p.type === 'tool-result')) flushToolMedia();
 
     if (parts.length === 0 && content.content && typeof content.content === 'string') {
       messages.push({ role, content: content.content });
@@ -220,7 +237,11 @@ export function mapContentsToMessages(contents: Content[], systemInstruction?: s
         const ids = recentCallIds.get(name) || [];
         const id = ids.shift() || callId(name, callIndex++);
         messages.push({ role: 'tool', tool_call_id: id, content: contentStr });
+        const media = (fr.parts || []).map(partToOpenAIPart).filter((m: any) => m && typeof m === 'object');
+        if (media.length > 0) toolMedia.push({ type: 'text', text: `[Media returned by ${name}]` }, ...media);
       }
+      if (textParts) toolMedia.push({ type: 'text', text: textParts });
+      toolMedia.push(...mediaParts);
     } else if (mediaParts.length > 0) {
       const content: OpenAIContentPart[] = [];
       if (textParts) {
@@ -233,7 +254,26 @@ export function mapContentsToMessages(contents: Content[], systemInstruction?: s
     }
   }
 
+  flushToolMedia();
   return { system: systemInstruction, messages };
+}
+
+// Clients resend every image on every request, and gateways reject bodies over ~4.5 MB.
+const MAX_IMAGE_CHARS = 2_500_000;
+
+/** Replace the oldest inline images with a note once they exceed the budget. The newest is always kept. */
+export function limitInlineImages(messages: OpenAIMessage[], maxChars = MAX_IMAGE_CHARS): OpenAIMessage[] {
+  let used = 0;
+  return messages.slice().reverse().map(m => {
+    if (!Array.isArray(m.content)) return m;
+    const content = m.content.slice().reverse().map((p): OpenAIContentPart => {
+      if (p.type !== 'image_url' || !p.image_url.url.startsWith('data:')) return p;
+      const first = used === 0;
+      used += p.image_url.url.length;
+      return first || used <= maxChars ? p : { type: 'text', text: '[Older image omitted. View the file again if needed.]' };
+    }).reverse();
+    return { ...m, content };
+  }).reverse();
 }
 
 export function mapExternalMessagesToCore(messages: any[]): MappedRequest {
@@ -263,9 +303,10 @@ export function mapTools(tools: Tool[] | undefined): Record<string, CoreTool> | 
   for (const tool of tools) {
     if (tool.functionDeclarations) {
       for (const fd of tool.functionDeclarations) {
+        const schema = fd.parameters || fd.parametersJsonSchema;
         result[fd.name] = {
           description: fd.description || '',
-          parameters: fd.parameters ? mapSchema(fd.parameters) : undefined,
+          parameters: schema ? { type: 'object', ...mapSchema(schema) } : undefined,
         };
       }
     }
@@ -282,17 +323,30 @@ const TYPE_MAP: Record<string, string> = {
   NUMBER: 'number',
 };
 
+const SCHEMA_MAPS = new Set(['properties', 'patternProperties', '$defs', 'definitions']);
+const SCHEMA_LISTS = new Set(['anyOf', 'oneOf', 'allOf', 'prefixItems']);
+const SCHEMA_CHILDREN = new Set(['items', 'additionalProperties', 'not']);
+// Gemini serializes these int64 limits as strings.
+const SCHEMA_COUNTS = new Set(['minItems', 'maxItems', 'minLength', 'maxLength', 'minProperties', 'maxProperties']);
+
+/** Gemini schema (or plain JSON Schema) to JSON Schema: lowercase the types, keep every other constraint. */
 function mapSchema(schema: any): Record<string, unknown> {
-  const result: Record<string, unknown> = { type: TYPE_MAP[schema.type] || schema.type || 'object' };
-  if (schema.description) result.description = schema.description;
-  if (schema.properties) {
-    result.properties = Object.fromEntries(
-      Object.entries(schema.properties).map(([key, val]: [string, any]) => [key, mapSchema(val)])
-    );
+  if (!schema || typeof schema !== 'object' || Array.isArray(schema)) return schema;
+  const result: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries<any>(schema)) {
+    if (key === '$schema' || val == null) continue;
+    if (key === 'type') {
+      if (val !== 'TYPE_UNSPECIFIED') result.type = typeof val === 'string' ? TYPE_MAP[val] || val : val;
+    } else if (SCHEMA_MAPS.has(key)) {
+      result[key] = Object.fromEntries(Object.entries(val).map(([k, v]) => [k, mapSchema(v)]));
+    } else if (SCHEMA_LISTS.has(key) && Array.isArray(val)) {
+      result[key] = val.map(mapSchema);
+    } else if (SCHEMA_CHILDREN.has(key)) {
+      result[key] = mapSchema(val);
+    } else {
+      result[key] = SCHEMA_COUNTS.has(key) ? Number(val) : val;
+    }
   }
-  if (schema.required) result.required = schema.required;
-  if (schema.enum) result.enum = schema.enum;
-  if (schema.items) result.items = mapSchema(schema.items);
   return result;
 }
 
@@ -307,7 +361,7 @@ export function mapGenerationConfig(config: GenerationConfig | null | undefined)
   };
   if (config.thinkingConfig?.includeThoughts) {
     result.providerOptions = {
-      openai: { reasoningEffort: 'medium' },
+      openai: { reasoningEffort: 'medium', isDefaultEffort: true },
     };
   }
   return result;

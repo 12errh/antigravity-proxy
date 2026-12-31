@@ -80,8 +80,8 @@ function coerceValue(value: unknown, targetType: string): unknown {
       if (typeof value === 'boolean') return String(value);
       return typeof value === 'string' ? value : String(value);
     }
-    default:
-      return typeof value === 'string' ? value : String(value);
+    default: // union or untyped param: nothing safe to coerce to
+      return value;
   }
 }
 

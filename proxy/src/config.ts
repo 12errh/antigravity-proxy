@@ -4,6 +4,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { logger } from './logger.js';
 import { migrateConfig } from './cli/utils/config-migration.js';
+import { hasClaudeOAuthCredential } from './claude-oauth.js';
 import type { ProviderConfig, ProviderId } from './adapter.js';
 import type { LocalProviderInfo } from './local-discovery.js';
 
@@ -52,9 +53,10 @@ function parsePriority(): ProviderId[] {
 
 const ENV_KEY_OVERRIDES: Partial<Record<ProviderId, { apiKey?: string; baseUrl?: string }>> = {
   zen: { apiKey: 'OPENCODE_API_KEY', baseUrl: 'OPENCODE_BASE_URL' },
+  'claude-oauth': { baseUrl: 'CLAUDE_OAUTH_BASE_URL' },
 };
 
-function buildProviders(priority: ProviderId[], localConfigs?: ProviderConfig[]): ProviderConfig[] {
+export function buildProviders(priority: ProviderId[], localConfigs?: ProviderConfig[]): ProviderConfig[] {
   const fromPriority: ProviderConfig[] = priority.map((id, idx) => {
     const override = ENV_KEY_OVERRIDES[id];
     const envKey = id.toUpperCase().replace(/-/g, '_');
@@ -68,11 +70,24 @@ function buildProviders(priority: ProviderId[], localConfigs?: ProviderConfig[])
       enabled: true,
     };
   });
-  if (!localConfigs || localConfigs.length === 0) return fromPriority;
-  const localIds = new Set(localConfigs.map(c => c.id));
-  const merged = fromPriority.filter(c => !localIds.has(c.id));
-  const startPriority = merged.length;
-  merged.push(...localConfigs.map((c, i) => ({ ...c, priority: startPriority + i })));
+  let merged = fromPriority;
+  if (localConfigs && localConfigs.length > 0) {
+    const localIds = new Set(localConfigs.map(c => c.id));
+    const filtered = merged.filter(c => !localIds.has(c.id));
+    const startPriority = filtered.length;
+    merged = [...filtered, ...localConfigs.map((c, i) => ({ ...c, priority: startPriority + i }))];
+  }
+  // Claude OAuth works without an API key. When the user is signed in, keep the
+  // provider available to per-model routing (models.json can map an Antigravity
+  // model to `claude-oauth` even if it is not in PROVIDER_PRIORITY).
+  if (!merged.some(c => c.id === 'claude-oauth') && hasClaudeOAuthCredential()) {
+    merged = [...merged, {
+      id: 'claude-oauth',
+      priority: merged.length,
+      baseUrl: process.env.CLAUDE_OAUTH_BASE_URL || undefined,
+      enabled: true,
+    }];
+  }
   return merged;
 }
 
@@ -125,6 +140,7 @@ function createConfig() {
     },
     get isConfigured(): boolean {
       return this.providers.some((p: ProviderConfig) => {
+        if (p.id === 'claude-oauth') return hasClaudeOAuthCredential();
         if (!p.apiKey) return false;
         const key = p.apiKey.trim();
         if (key.length < 10) return false;

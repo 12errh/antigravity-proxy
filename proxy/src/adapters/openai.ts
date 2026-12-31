@@ -1,7 +1,8 @@
+import { remindToViewImages } from '../image-reminder.js';
 import type { OpenAIMessage } from '../mapper.js';
 import type { StreamChunk, ModelAdapter } from './types.js';
 import { poolFetch } from '../http-pool.js';
-import { getEffortForModel } from '../reasoning-effort.js';
+import { getEffortForModel, getExplicitEffort } from '../reasoning-effort.js';
 import { logger } from '../logger.js';
 import { parseToolArgs } from '../utils/parse-tool-args.js';
 
@@ -80,6 +81,7 @@ export class OpenAICompatAdapter implements ModelAdapter {
         } else {
           yield { type: 'text', content: text };
         }
+        if (choice.finish_reason === 'length') yield { type: 'done', finishReason: 'MAX_TOKENS' };
       }
       if (choice?.message?.tool_calls) {
         for (const tc of choice.message.tool_calls) {
@@ -135,6 +137,8 @@ export class OpenAICompatAdapter implements ModelAdapter {
 
     // True once the provider said it was finished; otherwise the stream was cut off.
     let finished = false;
+    let sawText = false;
+    let cutOff = false;
     try {
       read: while (true) {
         const { done, value } = await reader.read();
@@ -157,6 +161,7 @@ export class OpenAICompatAdapter implements ModelAdapter {
           const choice = chunk.choices?.[0];
           if (!choice) continue;
           if (choice.finish_reason) finished = true;
+          if (choice.finish_reason === 'length') cutOff = true;
           const delta = choice.delta || {};
           // Universal reasoning extraction: check delta-level fields first
           const deltaReason = extractReasoning(delta);
@@ -171,6 +176,7 @@ export class OpenAICompatAdapter implements ModelAdapter {
             }
           }
           if (delta.content) {
+            sawText = true;
             yield* processContent(delta.content);
           }
           if (delta.tool_calls) {
@@ -203,6 +209,8 @@ export class OpenAICompatAdapter implements ModelAdapter {
         }
         toolCallBuffers.clear();
       }
+      // Without any text the router treats the reply as empty and retries it.
+      if (cutOff && sawText) yield { type: 'done', finishReason: 'MAX_TOKENS' };
     } finally {
       if (!finished) await reader.cancel().catch(() => {});
       reader.releaseLock();
@@ -229,7 +237,7 @@ export class OpenAICompatAdapter implements ModelAdapter {
     tools?: Record<string, unknown>,
     config?: Record<string, unknown>,
   ): Record<string, unknown> {
-    const body: Record<string, unknown> = { model, messages: this.serializeMessages(messages), stream: true };
+    const body: Record<string, unknown> = { model, messages: this.serializeMessages(remindToViewImages(model, messages, tools)), stream: true };
     if (tools && Object.keys(tools).length > 0) {
       body.tools = Object.entries(tools).map(([name, tool]: [string, any]) => ({
         type: 'function',
@@ -241,7 +249,7 @@ export class OpenAICompatAdapter implements ModelAdapter {
     if (config?.topP != null) body.top_p = config.topP;
     if ((config as any)?.stopSequences?.length) body.stop = (config as any).stopSequences;
     // Reasoning effort: check explicit providerOptions first, then per-model config
-    const explicitEffort = (config as any)?.providerOptions?.openai?.reasoningEffort;
+    const explicitEffort = getExplicitEffort(config, model);
     const perModelEffort = getEffortForModel(model);
     // lowEffort only lowers a configured effort: models without one may reject the parameter.
     const effort = explicitEffort

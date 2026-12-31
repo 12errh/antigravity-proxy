@@ -292,6 +292,36 @@
 
       <div class="form-section">
         <h3>
+          <span style="display:inline-block;width:16px;height:16px;mask-image:url(https://cdn.jsdelivr.net/npm/simple-icons@latest/icons/anthropic.svg);-webkit-mask-image:url(https://cdn.jsdelivr.net/npm/simple-icons@latest/icons/anthropic.svg);mask-size:contain;-webkit-mask-size:contain;background:#d97757;flex-shrink:0"></span>
+          Claude OAuth (Claude Code)
+        </h3>
+        <div id="claudeOAuthStatusBox" style="display:flex;align-items:center;gap:8px;padding:8px 12px;border-radius:6px;background:var(--surface2);font-size:12px;margin-bottom:10px">
+          <span id="claudeOAuthDot" style="width:8px;height:8px;border-radius:50%;display:inline-block;background:var(--text3)"></span>
+          <span id="claudeOAuthText">Checking...</span>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+          <button class="btn btn-sm btn-primary" id="claudeOAuthSignInBtn" onclick="startClaudeOAuthLogin(false)" type="button">Sign in with Claude</button>
+          <button class="btn btn-sm" onclick="startClaudeOAuthLogin(true)" type="button">Copy-code login (headless)</button>
+          <button class="btn btn-sm" id="claudeOAuthSignOutBtn" onclick="logoutClaudeOAuth()" type="button" style="color:var(--red)">Sign out</button>
+        </div>
+        <div id="claudeOAuthPending" style="display:none;padding:10px 12px;background:var(--surface2);border:1px solid var(--border2);border-radius:8px;font-size:12px">
+          <div style="margin-bottom:6px;color:var(--text2)">Open this URL in your browser to authorize Claude:</div>
+          <div style="display:flex;gap:6px;margin-bottom:8px">
+            <input type="text" id="claudeOAuthUrl" readonly style="flex:1;font-family:var(--mono);font-size:11px;padding:6px 8px;border-radius:5px;border:1px solid var(--border2);background:#111116;color:var(--accent2)">
+            <button class="btn btn-sm" onclick="openClaudeOAuthUrl()" type="button">Open</button>
+          </div>
+          <div style="color:var(--text3);margin-bottom:6px">After signing in, the browser returns to localhost automatically. If it cannot, paste the code / redirect URL here:</div>
+          <div style="display:flex;gap:6px">
+            <input type="text" id="claudeOAuthCodeInput" placeholder="code#state or redirect URL" style="flex:1;font-family:var(--mono);font-size:11px;padding:6px 8px;border-radius:5px;border:1px solid var(--border2);background:#111116;color:var(--text)">
+            <button class="btn btn-sm btn-primary" onclick="submitClaudeOAuthCode()" type="button">Submit</button>
+          </div>
+          <div id="claudeOAuthMsg" style="margin-top:6px;color:var(--text3)"></div>
+        </div>
+        <div class="hint">Uses Claude Code's OAuth flow (Claude Pro/Max subscription). Tokens are stored separately in <code>~/.antigravity/claude-oauth.json</code> and refresh automatically. You can also run <code>antigravity login</code> in a terminal. Map Antigravity models to provider <code>claude-oauth</code> in the Models tab.</div>
+      </div>
+
+      <div class="form-section">
+        <h3>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:16px;height:16px"><circle cx="12" cy="12" r="10"/><path d="M22 12a10 10 0 0 1-10 10"/><path d="M12 22A10 10 0 0 1 2 12"/><path d="M12 2a10 10 0 0 1 10 10"/></svg>
           Network
         </h3>
@@ -952,7 +982,7 @@ function refreshTab(tab) {
   else if (tab === 'browse') { if (_browseProvider && window._fetchedModels[_browseProvider]) { document.getElementById('browseResultsPanel').style.display = 'block'; renderBrowseModels(); } }
   else if (tab === 'cost') loadCostData();
   else if (tab === 'dashboard') { reloadAll(); }
-  else if (tab === 'config') { loadRateLimit(); loadBlocklist(); loadCertInfo(); loadWebhook(); }
+  else if (tab === 'config') { loadRateLimit(); loadBlocklist(); loadCertInfo(); loadWebhook(); refreshClaudeOAuthStatus(); }
   else if (tab === 'history') { loadHistoryDates(); }
   else if (tab === 'sessions') { loadSessions(); }
   else if (tab === 'log') { scrollLogToBottom(); }
@@ -1037,6 +1067,7 @@ async function reloadAll() {
     if (cttEl) cttEl.value = s.env.COMPACTION_TAIL_TURNS || '2';
     // Auth status
     updateAuthStatus(s);
+    refreshClaudeOAuthStatus();
     document.getElementById('nvKeyStatus').textContent = s.env.NVIDIA_API_KEY ? '✓ configured' : '○ not set';
     document.getElementById('orKeyStatus').textContent = s.env.OPENROUTER_API_KEY ? '✓ configured' : '○ not set';
     document.getElementById('oaiKeyStatus').textContent = s.env.OPENAI_API_KEY ? '✓ configured' : '○ not set';
@@ -1334,6 +1365,7 @@ const PROVIDER_META = {
   openai:     { label: 'OpenAI',     color: '#090', desc: 'Direct OpenAI API', logo: 'https://cdn.jsdelivr.net/npm/simple-icons@latest/icons/openai.svg', logoMask: true },
   groq:       { label: 'Groq',       color: '#e80', desc: 'Groq LPU inference', logo: 'https://www.groq.com/favicon.svg' },
   anthropic:  { label: 'Anthropic',  color: '#e48', desc: 'Claude models API', logo: 'https://cdn.jsdelivr.net/npm/simple-icons@latest/icons/anthropic.svg', logoMask: true },
+  'claude-oauth': { label: 'Claude OAuth', color: '#d97757', desc: 'Claude Code subscription (OAuth)', logo: 'https://cdn.jsdelivr.net/npm/simple-icons@latest/icons/anthropic.svg', logoMask: true },
   google:     { label: 'Google',     color: '#48e', desc: 'Gemini models API', logo: 'https://cdn.jsdelivr.net/npm/simple-icons@latest/icons/googlegemini.svg', logoMask: true },
   zen:        { label: 'Zen',        color: '#0af', desc: 'OpenCode Zen gateway', logo: 'https://opencode.ai/favicon.ico' },
   'opencode-go': { label: 'OpenCode Go', color: '#0c8', desc: 'OpenCode Go ($10/mo)', logo: 'https://opencode.ai/favicon.ico' },
@@ -1659,6 +1691,92 @@ async function disableAuth() {
   if (btn) { btn.disabled = false; btn.textContent = 'Disable Auth'; }
 }
 
+// ---- Claude OAuth (Claude Code) login ----
+let _claudeOAuthPoll = null;
+
+async function refreshClaudeOAuthStatus() {
+  try {
+    const s = await api('GET', '/api/claude-oauth/status');
+    const dot = document.getElementById('claudeOAuthDot');
+    const text = document.getElementById('claudeOAuthText');
+    if (!dot || !text) return;
+    if (!s.signedIn) {
+      dot.style.background = 'var(--text3)';
+      text.textContent = 'Not signed in — use Sign in below or run `antigravity login`';
+    } else if (s.expired) {
+      dot.style.background = '#e6b422';
+      text.textContent = 'Signed in — token expired (refreshes automatically on next request)';
+    } else {
+      dot.style.background = 'var(--green)';
+      text.textContent = 'Signed in' + (s.subscriptionType ? ' (' + s.subscriptionType + ')' : '')
+        + (s.expiresAt ? ' — expires ' + new Date(s.expiresAt).toLocaleString() : '');
+    }
+  } catch (e) { /* ignore */ }
+}
+
+async function startClaudeOAuthLogin(headless) {
+  try {
+    const r = await api('POST', '/api/claude-oauth/start', { headless: !!headless });
+    if (!r.ok) { toast('Could not start Claude sign-in: ' + (r.error || ''), true); return; }
+    const panel = document.getElementById('claudeOAuthPending');
+    const urlInput = document.getElementById('claudeOAuthUrl');
+    if (panel) panel.style.display = 'block';
+    if (urlInput) urlInput.value = r.url;
+    try { window.open(r.url, '_blank', 'noopener'); } catch (e) { /* popup blocked — user can click Open */ }
+    toast(headless ? 'Copy the code Anthropic shows and paste it here' : 'Complete the sign-in in your browser');
+    if (_claudeOAuthPoll) clearInterval(_claudeOAuthPoll);
+    _claudeOAuthPoll = setInterval(async () => {
+      try {
+        const s = await api('GET', '/api/claude-oauth/status');
+        if (s.signedIn && !s.expired) {
+          clearInterval(_claudeOAuthPoll); _claudeOAuthPoll = null;
+          const p = document.getElementById('claudeOAuthPending'); if (p) p.style.display = 'none';
+          toast('Signed in to Claude OAuth');
+          refreshClaudeOAuthStatus(); reloadAll();
+        }
+      } catch (e) { /* keep polling */ }
+    }, 2000);
+  } catch (e) { toast('Failed: ' + e.message, true); }
+}
+
+function openClaudeOAuthUrl() {
+  const el = document.getElementById('claudeOAuthUrl');
+  if (el && el.value) window.open(el.value, '_blank', 'noopener');
+}
+
+async function submitClaudeOAuthCode() {
+  const inp = document.getElementById('claudeOAuthCodeInput');
+  const msg = document.getElementById('claudeOAuthMsg');
+  if (!inp || !inp.value.trim()) { toast('Paste the code or redirect URL first', true); return; }
+  try {
+    const r = await api('POST', '/api/claude-oauth/code', { input: inp.value.trim() });
+    if (r.ok) {
+      toast('Signed in to Claude OAuth');
+      inp.value = '';
+      if (msg) msg.textContent = '';
+      const p = document.getElementById('claudeOAuthPending'); if (p) p.style.display = 'none';
+      if (_claudeOAuthPoll) { clearInterval(_claudeOAuthPoll); _claudeOAuthPoll = null; }
+      refreshClaudeOAuthStatus(); reloadAll();
+    } else {
+      if (msg) msg.textContent = r.error || 'Failed';
+      toast('Sign-in failed: ' + (r.error || ''), true);
+    }
+  } catch (e) { toast('Sign-in failed: ' + e.message, true); }
+}
+
+async function logoutClaudeOAuth() {
+  if (!confirm('Sign out of Claude OAuth? This removes the stored Claude OAuth token (your Claude Code login is untouched).')) return;
+  try {
+    const r = await api('POST', '/api/claude-oauth/logout');
+    if (r.ok) {
+      toast('Signed out of Claude OAuth');
+      if (_claudeOAuthPoll) { clearInterval(_claudeOAuthPoll); _claudeOAuthPoll = null; }
+      const p = document.getElementById('claudeOAuthPending'); if (p) p.style.display = 'none';
+      refreshClaudeOAuthStatus(); reloadAll();
+    } else toast('Failed: ' + (r.error || ''), true);
+  } catch (e) { toast('Failed: ' + e.message, true); }
+}
+
 // ---- Webhook ----
 function loadWebhook() {
   const input = document.getElementById('webhookUrlInput');
@@ -1741,10 +1859,22 @@ function renderPriorityChain() {
 }
 
 const MODEL_GROUPS = [
+  { alias: 'gemini-helium', label: 'Gemini 4 Helium', category: 'Google Gemini', color: '#4285f4', logo: 'https://cdn.jsdelivr.net/npm/simple-icons@latest/icons/googlegemini.svg', logoMask: true, variants: ['gemini-helium-low', 'gemini-helium-medium', 'gemini-helium-high', 'gemini-helium-xhigh'], variantLabels: ['Low', 'Medium', 'High', 'XHigh'] },
+  { alias: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen', category: 'Google Gemini', color: '#4285f4', logo: 'https://cdn.jsdelivr.net/npm/simple-icons@latest/icons/googlegemini.svg', logoMask: true, variants: ['gemini-4-hydrogen-low', 'gemini-4-hydrogen-medium', 'gemini-4-hydrogen-high', 'gemini-4-hydrogen-xhigh'], variantLabels: ['Low', 'Medium', 'High', 'XHigh'] },
+  { alias: 'gemini-4-carbon', label: 'Gemini 4 Carbon', category: 'Google Gemini', color: '#4285f4', logo: 'https://cdn.jsdelivr.net/npm/simple-icons@latest/icons/googlegemini.svg', logoMask: true, variants: ['gemini-4-carbon-low', 'gemini-4-carbon-medium', 'gemini-4-carbon-high'], variantLabels: ['Low', 'Medium', 'High'] },
+  { alias: 'gemini-4-neon', label: 'Gemini 4 Neon', category: 'Google Gemini', color: '#4285f4', logo: 'https://cdn.jsdelivr.net/npm/simple-icons@latest/icons/googlegemini.svg', logoMask: true, variants: ['gemini-4-neon-low', 'gemini-4-neon-medium', 'gemini-4-neon-high', 'gemini-4-neon-xhigh'], variantLabels: ['Low', 'Medium', 'High', 'XHigh'] },
   { alias: 'gemini-3.5-flash', label: 'Gemini 3.5 Flash', category: 'Google Gemini', color: '#4285f4', logo: 'https://cdn.jsdelivr.net/npm/simple-icons@latest/icons/googlegemini.svg', logoMask: true, variants: ['gemini-3.5-flash-extra-low', 'gemini-3.5-flash-low', 'gemini-3-flash-agent'], variantLabels: ['Low', 'Medium', 'High'] },
   { alias: 'gemini-3.1-pro', label: 'Gemini 3.1 Pro', category: 'Google Gemini', color: '#4285f4', logo: 'https://cdn.jsdelivr.net/npm/simple-icons@latest/icons/googlegemini.svg', logoMask: true, variants: ['gemini-3.1-pro-low', 'gemini-3.1-pro-high'], variantLabels: ['Low', 'High'] },
   { alias: 'claude-sonnet-4-6-thinking', label: 'Claude Sonnet 4.6', category: 'Anthropic', color: '#d97757', logo: 'https://cdn.jsdelivr.net/npm/simple-icons@latest/icons/anthropic.svg', logoMask: true, variants: [], variantLabels: [] },
   { alias: 'claude-opus-4-6-thinking', label: 'Claude Opus 4.6', category: 'Anthropic', color: '#d97757', logo: 'https://cdn.jsdelivr.net/npm/simple-icons@latest/icons/anthropic.svg', logoMask: true, variants: [], variantLabels: [] },
+  { alias: 'claude-opus-5-5-low', label: 'Claude Opus 5.5 (Low)', category: 'Anthropic', color: '#d97757', logo: 'https://cdn.jsdelivr.net/npm/simple-icons@latest/icons/anthropic.svg', logoMask: true, variants: [], variantLabels: [] },
+  { alias: 'claude-opus-5-5-medium', label: 'Claude Opus 5.5 (Medium)', category: 'Anthropic', color: '#d97757', logo: 'https://cdn.jsdelivr.net/npm/simple-icons@latest/icons/anthropic.svg', logoMask: true, variants: [], variantLabels: [] },
+  { alias: 'claude-opus-5-5-high', label: 'Claude Opus 5.5 (High)', category: 'Anthropic', color: '#d97757', logo: 'https://cdn.jsdelivr.net/npm/simple-icons@latest/icons/anthropic.svg', logoMask: true, variants: [], variantLabels: [] },
+  { alias: 'claude-opus-5-5-max', label: 'Claude Opus 5.5 (Max)', category: 'Anthropic', color: '#d97757', logo: 'https://cdn.jsdelivr.net/npm/simple-icons@latest/icons/anthropic.svg', logoMask: true, variants: [], variantLabels: [] },
+  { alias: 'claude-sonnet-5-5-low', label: 'Claude Sonnet 5.5 (Low)', category: 'Anthropic', color: '#d97757', logo: 'https://cdn.jsdelivr.net/npm/simple-icons@latest/icons/anthropic.svg', logoMask: true, variants: [], variantLabels: [] },
+  { alias: 'claude-sonnet-5-5-medium', label: 'Claude Sonnet 5.5 (Medium)', category: 'Anthropic', color: '#d97757', logo: 'https://cdn.jsdelivr.net/npm/simple-icons@latest/icons/anthropic.svg', logoMask: true, variants: [], variantLabels: [] },
+  { alias: 'claude-sonnet-5-5-high', label: 'Claude Sonnet 5.5 (High)', category: 'Anthropic', color: '#d97757', logo: 'https://cdn.jsdelivr.net/npm/simple-icons@latest/icons/anthropic.svg', logoMask: true, variants: [], variantLabels: [] },
+  { alias: 'claude-sonnet-5-5-max', label: 'Claude Sonnet 5.5 (Max)', category: 'Anthropic', color: '#d97757', logo: 'https://cdn.jsdelivr.net/npm/simple-icons@latest/icons/anthropic.svg', logoMask: true, variants: [], variantLabels: [] },
   { alias: 'gpt-oss-120b-medium', label: 'GPT-OSS 120B', category: 'OpenAI', color: '#10a37f', logo: 'https://cdn.jsdelivr.net/npm/simple-icons@latest/icons/openai.svg', logoMask: true, variants: [], variantLabels: [] },
 ];
 

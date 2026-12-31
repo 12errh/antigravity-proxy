@@ -1,6 +1,8 @@
 import { poolFetch } from './http-pool.js';
 import { logger } from './logger.js';
 import { DEFAULT_PROVIDER_CONFIGS } from './adapter.js';
+import { getClaudeOAuthAccessToken } from './claude-oauth.js';
+import { buildClaudeOAuthHeaders } from './adapters/claude-oauth.js';
 
 interface CachedModels {
   models: string[];
@@ -17,6 +19,7 @@ const PROVIDER_META: Record<string, { baseUrl: string; envKey: string }> = {
   openai:    { baseUrl: 'https://api.openai.com/v1',                   envKey: 'OPENAI_API_KEY' },
   groq:      { baseUrl: 'https://api.groq.com/openai/v1',             envKey: 'GROQ_API_KEY' },
   anthropic: { baseUrl: 'https://api.anthropic.com/v1',                envKey: 'ANTHROPIC_API_KEY' },
+  'claude-oauth': { baseUrl: 'https://api.anthropic.com/v1',          envKey: '' },
   google:    { baseUrl: 'https://generativelanguage.googleapis.com',    envKey: 'GOOGLE_API_KEY' },
   zen:       { baseUrl: 'https://opencode.ai/zen/v1',                  envKey: 'OPENCODE_API_KEY' },
   'opencode-go': { baseUrl: 'https://opencode.ai/zen/go/v1',         envKey: 'OPENCODE_GO_API_KEY' },
@@ -30,6 +33,9 @@ function getMeta(provider: string) {
   // Honour OPENAI_BASE_URL so a gateway key is never sent to api.openai.com.
   if (provider === 'openai' && process.env.OPENAI_BASE_URL) {
     return { ...meta, baseUrl: process.env.OPENAI_BASE_URL.replace(/\/+$/, '') };
+  }
+  if (provider === 'claude-oauth' && process.env.CLAUDE_OAUTH_BASE_URL) {
+    return { ...meta, baseUrl: process.env.CLAUDE_OAUTH_BASE_URL.replace(/\/+$/, '') };
   }
   return meta;
 }
@@ -50,7 +56,24 @@ export async function fetchProviderModels(provider: string, apiKey?: string, for
   let error: string | undefined;
 
   try {
-    if (provider === 'google') {
+    if (provider === 'claude-oauth') {
+      let token: string | null;
+      try {
+        token = await getClaudeOAuthAccessToken();
+      } catch (err: any) {
+        return { models: [], fetchedAt: now, error: err.message };
+      }
+      if (!token) {
+        return { models: [], fetchedAt: now, error: 'Not signed in — run `antigravity login`' };
+      }
+      const r = await poolFetch(`${meta.baseUrl}/models?limit=100`, {
+        headers: buildClaudeOAuthHeaders(token, ''),
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const d = await r.json();
+      models = (d.data || []).map((m: any) => m.id);
+    } else if (provider === 'google') {
       // SECURITY: API key goes in x-goog-api-key header, never in URL.
       const u = `${meta.baseUrl}/v1/models`;
       const r = await poolFetch(u, { headers: { 'x-goog-api-key': key }, signal: AbortSignal.timeout(8000) });

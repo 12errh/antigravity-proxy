@@ -215,6 +215,7 @@ graph TD
 | **OpenAI** | Cloud API | `OPENAI_API_KEY` | GPT-4o, o-series |
 | **Groq** | Cloud API | `GROQ_API_KEY` | Ultra-fast LPU inference |
 | **Anthropic** | Cloud API | `ANTHROPIC_API_KEY` | Claude 3.x / 4.x |
+| **Claude OAuth** | Claude Code subscription | `antigravity login` (no API key) | Claude Pro/Max OAuth — Opus/Sonnet 5.5 + 4.x |
 | **Google Gemini** | Cloud API | `GOOGLE_API_KEY` | Gemini 2.5 Pro/Flash |
 | **OpenCode Zen** | Cloud gateway | `OPENCODE_API_KEY` | Claude, GPT, Gemini, Grok, Kimi, GLM — one key |
 | **OpenCode Go** | Cloud gateway | `OPENCODE_GO_API_KEY` | DeepSeek, Qwen, MiniMax, GLM, Kimi, MiMo — $10/mo |

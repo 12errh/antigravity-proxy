@@ -32,6 +32,13 @@
       "output": 15
     }
   },
+  "claude-oauth": {
+    "default": {
+      "input": 0,
+      "output": 0,
+      "_note": "Claude Pro/Max subscription (OAuth) — flat-rate, no per-token billing"
+    }
+  },
   "google": {
     "default": {
       "input": 1.25,

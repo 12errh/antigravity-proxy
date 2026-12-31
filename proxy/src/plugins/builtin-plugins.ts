@@ -15,6 +15,7 @@ import type { ProviderConfig } from '../adapter.js';
 import type { ModelAdapter } from '../adapters/types.js';
 import { OpenAICompatAdapter } from '../adapters/openai.js';
 import { AnthropicAdapter } from '../adapters/anthropic.js';
+import { ClaudeOAuthAdapter } from '../adapters/claude-oauth.js';
 import { GoogleAdapter } from '../adapters/google.js';
 import { GroqAdapter } from '../adapters/groq.js';
 import { ZenAdapter } from '../adapters/zen.js';
@@ -46,6 +47,14 @@ const BUILTIN_PROVIDERS: ProviderDef[] = [
     id: 'anthropic',
     name: 'Anthropic',
     envKey: 'ANTHROPIC_API_KEY',
+    baseUrl: 'https://api.anthropic.com/v1',
+    adapterType: 'anthropic',
+    capabilities: { supportsReasoning: true, supportsImages: true, supportsSystemMessages: true },
+  },
+  {
+    id: 'claude-oauth',
+    name: 'Claude (OAuth / Claude Code)',
+    envKey: '',
     baseUrl: 'https://api.anthropic.com/v1',
     adapterType: 'anthropic',
     capabilities: { supportsReasoning: true, supportsImages: true, supportsSystemMessages: true },
@@ -137,6 +146,8 @@ function createAdapterForType(type: 'openai' | 'anthropic' | 'google', cfg: Prov
       return new OpencodeGoAdapter(cfg.id, cfg.baseUrl || BUILTIN_PROVIDERS.find(p => p.id === cfg.id)?.baseUrl || '', cfg.apiKey || '');
     case 'nvidia':
       return new NvidiaAdapter(cfg.id, cfg.baseUrl || BUILTIN_PROVIDERS.find(p => p.id === cfg.id)?.baseUrl || '', cfg.apiKey || '');
+    case 'claude-oauth':
+      return new ClaudeOAuthAdapter(cfg.baseUrl || BUILTIN_PROVIDERS.find(p => p.id === cfg.id)?.baseUrl || '', cfg.apiKey || '');
   }
   switch (type) {
     case 'openai':

@@ -5,6 +5,7 @@ import { ZenAdapter } from './adapters/zen.js';
 import { OpencodeGoAdapter } from './adapters/opencode-go.js';
 import { NvidiaAdapter } from './adapters/nvidia.js';
 import { AnthropicAdapter } from './adapters/anthropic.js';
+import { ClaudeOAuthAdapter } from './adapters/claude-oauth.js';
 import { GoogleAdapter } from './adapters/google.js';
 import { providerRegistry } from './provider-registry.js';
 import type { OpenAIMessage } from './mapper.js';
@@ -30,6 +31,7 @@ export const DEFAULT_PROVIDER_CONFIGS: Record<string, { baseUrl: string; adapter
   openai:    { baseUrl: 'https://api.openai.com/v1',                   adapterType: 'openai',    envKey: 'OPENAI_API_KEY' },
   groq:      { baseUrl: 'https://api.groq.com/openai/v1',             adapterType: 'openai',    envKey: 'GROQ_API_KEY' },
   anthropic: { baseUrl: 'https://api.anthropic.com/v1',                adapterType: 'anthropic', envKey: 'ANTHROPIC_API_KEY' },
+  'claude-oauth': { baseUrl: 'https://api.anthropic.com/v1',           adapterType: 'anthropic', envKey: '' },
   google:    { baseUrl: 'https://generativelanguage.googleapis.com',    adapterType: 'google',    envKey: 'GOOGLE_API_KEY' },
   zen:       { baseUrl: 'https://opencode.ai/zen/v1',                  adapterType: 'openai',    envKey: 'OPENCODE_API_KEY' },
   'opencode-go': { baseUrl: 'https://opencode.ai/zen/go/v1',         adapterType: 'openai',    envKey: 'OPENCODE_GO_API_KEY' },
@@ -73,6 +75,8 @@ export function createAdapter(cfg: ProviderConfig): ModelAdapter {
       return new OpencodeGoAdapter(cfg.id, baseUrl, apiKey);
     case 'nvidia':
       return new NvidiaAdapter(cfg.id, baseUrl, apiKey);
+    case 'claude-oauth':
+      return new ClaudeOAuthAdapter(baseUrl, apiKey);
   }
   switch (defaults.adapterType) {
     case 'openai':

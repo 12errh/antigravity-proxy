@@ -29,7 +29,7 @@ const RETRYABLE_PATTERNS = [/429/, /rate_limit/i, /413(?!: Request Entity Too La
 
 // Only reached when nothing retryable matched: the same request can never
 // succeed, so fail over immediately instead of burning latency/quota/money.
-const DETERMINISTIC_PATTERNS = [/Request Entity Too Large/, /API error 400/, /API error 401/, /API error 403/, /API error 404/, /API error 410/, /which this proxy does not support/, /FreeUsageLimitError/];
+const DETERMINISTIC_PATTERNS = [/Request Entity Too Large/, /API error 400/, /API error 401/, /API error 403/, /API error 404/, /API error 410/, /which this proxy does not support/, /FreeUsageLimitError/, /model refused|stop_reason=refusal/i];
 
 /**
  * Classify a provider failure as retryable (429/5xx/network — back off and
@@ -228,7 +228,7 @@ export class Router {
               if (chunk.type !== 'thought') hasStreamedData = true;
               yield { ...chunk, provider: providerId, resolvedModel };
             }
-            if (!hasStreamedData && attempt === 0 && perProviderRetries > 0) throw new Error('empty response');
+            if (!hasStreamedData) throw new Error('empty response');
             logger.info(`[router] ${providerId} succeeded with ${resolvedModel}`);
             return;
           } catch (err: any) {
@@ -375,7 +375,7 @@ export class Router {
               if (chunk.type !== 'thought') hasStreamedData = true;
                 yield { ...chunk, provider: providerId, resolvedModel };
               }
-              if (!hasStreamedData && attempt === 0 && fallbackRetries > 0) throw new Error('empty response');
+              if (!hasStreamedData) throw new Error('empty response');
               logger.info(`[router] ${providerId} succeeded with ${resolvedModel} (fallback)`);
               return;
             } catch (err: any) {

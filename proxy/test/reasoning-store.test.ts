@@ -15,8 +15,8 @@ describe('ReasoningStore TTL', () => {
     const entry = reasoningStore.get('conv1');
     assert.ok(entry);
     assert.equal(entry.data.length, 2);
-    assert.equal(entry.data[0], 'thought1');
-    assert.equal(entry.data[1], 'thought2');
+    assert.equal(entry.data[0].thought, 'thought1');
+    assert.equal(entry.data[1].thought, 'thought2');
   });
 
   it('should have timestamp on entries', () => {
@@ -89,11 +89,31 @@ describe('injectReasoning', () => {
       { role: 'assistant', content: 'Hi there' },
     ];
     
-    saveReasoning('conv1', 'thinking about greeting');
+    saveReasoning('conv1', 'thinking about greeting', 'Hi there');
     
     injectReasoning(messages, 'conv1');
     
     assert.equal(messages[1].reasoning_content, 'thinking about greeting');
+  });
+
+  it('keeps thoughts on their own replies when one had none, and survives a restart', () => {
+    const call = (name: string) => ({ id: name, type: 'function', function: { name, arguments: '{}' } });
+    saveReasoning('align', 'first', '', ['ls']);
+    saveReasoning('align', '', 'plain answer');
+    saveReasoning('align', 'aborted', 'never shown to the client');
+    saveReasoning('align', 'last', '', ['ls']);
+    for (const restarted of [false, true]) {
+      if (restarted) reasoningStore.clear();
+      const messages: any[] = [
+        { role: 'assistant', content: null, tool_calls: [call('ls')] },
+        { role: 'assistant', content: 'plain  answer\n' },
+        { role: 'assistant', content: null, tool_calls: [call('ls')] },
+      ];
+      injectReasoning(messages, 'align');
+      assert.equal(messages[0].reasoning_content, 'first');
+      assert.notEqual(messages[1].reasoning_content, 'first');
+      assert.equal(messages[2].reasoning_content, 'last');
+    }
   });
 
   it('should handle no stored reasoning', () => {

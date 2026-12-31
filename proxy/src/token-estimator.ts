@@ -1,6 +1,7 @@
 import type { OpenAIMessage } from './mapper.js';
 
 const CHARS_PER_TOKEN = 4;
+const IMAGE_TOKENS = 1600; // Images are billed by size in pixels, not by base64 length
 const ROLE_OVERHEAD_TOKENS = 4; // Approximate tokens for role/formatting per message
 
 export function estimateTokens(text: string): number {
@@ -23,6 +24,8 @@ export function estimateMessageTokens(messages: OpenAIMessage[]): number {
       for (const part of msg.content) {
         if (typeof part === 'string') {
           total += estimateTokens(part);
+        } else if (part?.type === 'image_url') {
+          total += IMAGE_TOKENS;
         } else if (part && typeof part === 'object') {
           total += estimateTokens(JSON.stringify(part));
         }

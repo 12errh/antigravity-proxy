@@ -1,6 +1,7 @@
 import { config } from './config.js';
 import { logger } from './logger.js';
 import { DEFAULT_PROVIDER_CONFIGS } from './adapter.js';
+import { hasClaudeOAuthCredential } from './claude-oauth.js';
 
 function getMissingApiKeyVars(): string[] {
   const missing: string[] = [];
@@ -16,6 +17,10 @@ function getMissingApiKeyVars(): string[] {
 
 export function validateApiKey(): boolean {
   if (config.isConfigured) return true;
+  if (config.providerPriority.includes('claude-oauth') && !hasClaudeOAuthCredential()) {
+    logger.error('Claude OAuth is not signed in. Run `antigravity login` to sign in with your Claude subscription.');
+    return false;
+  }
   const missing = getMissingApiKeyVars();
   if (missing.length === 0) {
     logger.error('No provider is configured. Add at least one API key in .env or via the dashboard.');

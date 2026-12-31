@@ -24,6 +24,8 @@ export interface FunctionCall {
 export interface FunctionResponse {
   name: string;
   response: Buffer | string;
+  /** Media returned by the tool, e.g. view_file on an image. */
+  parts?: Part[];
 }
 
 export interface Tool {
@@ -34,6 +36,8 @@ export interface FunctionDeclaration {
   name: string;
   description: string;
   parameters: Schema | null;
+  /** Plain JSON Schema, sent instead of `parameters` for some tools. */
+  parametersJsonSchema?: Record<string, unknown>;
 }
 
 export interface Schema {

@@ -1,7 +1,8 @@
 {
   "_routing_mode": "per-model-per-provider",
   "_global_provider_priority": [
-    "openai"
+    "openai",
+    "openrouter"
   ],
   "_title_model": "gpt-oss-120b-medium",
   "_fallback_model": "",
@@ -16,13 +17,25 @@
     "gemini-3.1-pro": 2097152,
     "claude-sonnet-4-6-thinking": 200000,
     "claude-opus-4-6-thinking": 200000,
+    "claude-opus-5-5": 1000000,
+    "claude-sonnet-5-5": 1000000,
+    "claude-opus-4-8": 1000000,
     "gpt-oss-120b-medium": 128000,
     "deepseek-v4-pro": 128000,
     "deepseek-v4-flash-free": 128000,
     "mimo-v2.5-free": 128000,
     "north-mini-code-free": 64000,
     "minimaxai/minimax-m3": 128000,
-    "deepseek-v4.1-flash-1214": 1048576
+    "deepseek-v4.1-flash-1214": 1048576,
+    "claude-sonnet-4-6": 1000000,
+    "claude-opus-4-6": 1000000,
+    "gemini-helium": 1048576,
+    "gemini-4-hydrogen": 1048576,
+    "gemini-4-carbon": 1048576,
+    "gemini-4-neon": 1048576,
+    "gemini-4-argon": 1048576,
+    "claude-opus-5-6": 1000000,
+    "claude-sonnet-5-6": 1000000
   },
   "_provider_models": {
     "gemini-3.5-flash": {
@@ -52,8 +65,137 @@
     "claude-opus-4-6-thinking": {
       "openai": "claude-opus-4.6"
     },
+    "claude-opus-5-5-low": {
+      "claude-oauth": "claude-opus-5-5"
+    },
+    "claude-opus-5-5-medium": {
+      "claude-oauth": "claude-opus-5-5"
+    },
+    "claude-opus-5-5-high": {
+      "claude-oauth": "claude-opus-5-5"
+    },
+    "claude-opus-5-5-max": {
+      "claude-oauth": "claude-opus-5-5"
+    },
+    "claude-opus-5-5": {
+      "claude-oauth": "claude-opus-5-5"
+    },
+    "claude-sonnet-5-5-low": {
+      "claude-oauth": "claude-sonnet-5-5"
+    },
+    "claude-sonnet-5-5-medium": {
+      "claude-oauth": "claude-sonnet-5-5"
+    },
+    "claude-sonnet-5-5-high": {
+      "claude-oauth": "claude-sonnet-5-5"
+    },
+    "claude-sonnet-5-5-max": {
+      "claude-oauth": "claude-sonnet-5-5"
+    },
+    "claude-sonnet-5-5": {
+      "claude-oauth": "claude-sonnet-5-5"
+    },
+    "claude-opus-4-8": {
+      "claude-oauth": "claude-opus-4-8"
+    },
+    "claude-opus-4-6": {
+      "claude-oauth": "claude-opus-4-6"
+    },
+    "claude-sonnet-4-6": {
+      "claude-oauth": "claude-sonnet-4-6"
+    },
     "gpt-oss-120b-medium": {
       "openai": "gpt-oss-120b"
+    },
+    "gemini-helium": {
+      "openai": "deepseek-v4.1-flash-1214"
+    },
+    "gemini-4-helium": {
+      "openai": "deepseek-v4.1-flash-1214"
+    },
+    "gemini-helium-low": {
+      "openai": "deepseek-v4.1-flash-1214"
+    },
+    "gemini-4-helium-low": {
+      "openai": "deepseek-v4.1-flash-1214"
+    },
+    "gemini-helium-medium": {
+      "openai": "deepseek-v4.1-flash-1214"
+    },
+    "gemini-4-helium-medium": {
+      "openai": "deepseek-v4.1-flash-1214"
+    },
+    "gemini-helium-high": {
+      "openai": "deepseek-v4.1-flash-1214"
+    },
+    "gemini-4-helium-high": {
+      "openai": "deepseek-v4.1-flash-1214"
+    },
+    "gemini-helium-xhigh": {
+      "openai": "deepseek-v4.1-flash-1214"
+    },
+    "gemini-4-helium-xhigh": {
+      "openai": "deepseek-v4.1-flash-1214"
+    },
+    "gemini-4-hydrogen": {
+      "claude-oauth": "claude-opus-5-6"
+    },
+    "gemini-hydrogen": {
+      "claude-oauth": "claude-opus-5-6"
+    },
+    "gemini-4-hydrogen-low": {
+      "openai": "deepseek-v4.1-flash-1214-unrestricted"
+    },
+    "gemini-hydrogen-low": {
+      "claude-oauth": "claude-opus-5-6"
+    },
+    "gemini-4-hydrogen-medium": {
+      "openai": "deepseek-v4.1-flash-1214-unrestricted"
+    },
+    "gemini-hydrogen-medium": {
+      "claude-oauth": "claude-opus-5-6"
+    },
+    "gemini-4-hydrogen-high": {
+      "openai": "deepseek-v4.1-flash-1214-unrestricted"
+    },
+    "gemini-hydrogen-high": {
+      "claude-oauth": "claude-opus-5-6"
+    },
+    "gemini-4-hydrogen-xhigh": {
+      "openai": "deepseek-v4.1-flash-1214-unrestricted"
+    },
+    "gemini-hydrogen-xhigh": {
+      "claude-oauth": "claude-opus-5-6"
+    },
+    "gemini-4-carbon": {
+      "openai": "deepseek-v4.1-flash-1214"
+    },
+    "gemini-4-carbon-low": {
+      "openai": "deepseek-v4.1-flash-1214"
+    },
+    "gemini-4-carbon-medium": {
+      "openai": "deepseek-v4.1-flash-1214"
+    },
+    "gemini-4-carbon-high": {
+      "openai": "deepseek-v4.1-flash-1214"
+    },
+    "gemini-4-carbon-xhigh": {
+      "openai": "deepseek-v4.1-flash-1214"
+    },
+    "gemini-4-neon": {
+      "openai": "deepseek-v4.1-flash-1214"
+    },
+    "gemini-4-neon-low": {
+      "openai": "deepseek-v4.1-flash-1214"
+    },
+    "gemini-4-neon-medium": {
+      "openai": "deepseek-v4.1-flash-1214"
+    },
+    "gemini-4-neon-high": {
+      "openai": "deepseek-v4.1-flash-1214"
+    },
+    "gemini-4-neon-xhigh": {
+      "openai": "deepseek-v4.1-flash-1214"
     }
   }
 }

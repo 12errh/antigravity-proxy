@@ -1,5 +1,9 @@
+import fs from 'fs';
+import path from 'path';
+import { createHash } from 'crypto';
 import { config } from './config.js';
 import { logger } from './logger.js';
+import { USER_DATA_DIR } from './data-paths.js';
 import { Router } from './router.js';
 import { modelResolver } from './models.js';
 import { reload as reloadReasoningEffort } from './reasoning-effort.js';
@@ -19,12 +23,46 @@ export function extractConvId(requestId: string): string {
 }
 
 interface ReasoningEntry {
-  data: string[];
+  /** One item per reply, oldest first. `key` identifies the reply the thought belongs to. */
+  data: { thought: string; key: string }[];
   timestamp: number;
 }
 
-const REASONING_TTL_MS = 30 * 60 * 1000; // 30 minutes
+const REASONING_TTL_MS = 30 * 60 * 1000; // 30 minutes in memory; the files below outlive it
 const REASONING_MAX_SIZE = 1000;
+const REASONING_DIR = path.join(USER_DATA_DIR, 'reasoning');
+const REASONING_FILE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+function reasoningFile(convId: string): string {
+  return path.join(REASONING_DIR, `${createHash('sha256').update(String(convId)).digest('hex')}.jsonl`);
+}
+
+function replyKey(text: string, toolNames: string[]): string {
+  return createHash('sha256').update(JSON.stringify([text.replace(/\s+/g, ' ').trim(), toolNames])).digest('hex').slice(0, 16);
+}
+
+/** Entry from memory, or from disk after a restart or a long pause. */
+function loadReasoning(convId: string): ReasoningEntry | undefined {
+  const cached = reasoningStore.get(convId);
+  if (cached) return cached;
+  let raw: string;
+  try { raw = fs.readFileSync(reasoningFile(convId), 'utf-8'); } catch { return undefined; }
+  const data = raw.split('\n').flatMap(line => {
+    try { return [JSON.parse(line)]; } catch { return []; } // blank or half-written line
+  });
+  const entry = { data, timestamp: Date.now() };
+  reasoningStore.set(convId, entry);
+  return entry;
+}
+
+function deleteOldReasoningFiles(): void {
+  try {
+    for (const name of fs.readdirSync(REASONING_DIR)) {
+      const file = path.join(REASONING_DIR, name);
+      if (Date.now() - fs.statSync(file).mtimeMs > REASONING_FILE_TTL_MS) fs.unlinkSync(file);
+    }
+  } catch { /* nothing saved yet */ }
+}
 
 export const reasoningStore = new Map<string, ReasoningEntry>();
 
@@ -47,54 +85,48 @@ export function cleanupReasoningStore(): void {
   }
 }
 
-export function saveReasoning(convId: string, thoughtText: string): void {
+/** Record the thinking behind a reply, identified by the reply's text and tool calls. */
+export function saveReasoning(convId: string, thought: string, text = '', toolNames: string[] = []): void {
   cleanupReasoningStore();
-  const existing = reasoningStore.get(convId);
-  if (existing) {
-    existing.data.push(thoughtText);
-    existing.timestamp = Date.now();
-  } else {
-    reasoningStore.set(convId, { data: [thoughtText], timestamp: Date.now() });
+  const item = { thought, key: replyKey(text, toolNames) };
+  const entry = loadReasoning(convId) || { data: [], timestamp: 0 };
+  entry.data.push(item);
+  entry.timestamp = Date.now();
+  reasoningStore.set(convId, entry);
+  try {
+    fs.mkdirSync(REASONING_DIR, { recursive: true, mode: 0o700 });
+    fs.appendFileSync(reasoningFile(convId), JSON.stringify(item) + '\n', { mode: 0o600 });
+  } catch (err: any) {
+    logger.warn(`[reasoning] could not save to disk: ${err.message}`);
   }
 }
 
+/**
+ * Put saved thinking back on the replies it came from. Walks both lists from the
+ * newest, so replies without thinking, aborted ones and rewinds shift nothing.
+ */
 export function injectReasoning(messages: OpenAIMessage[], convId: string): void {
-  const entry = reasoningStore.get(convId);
-  if (!entry) {
-    // Ensure all assistant messages have reasoning_content even when no store
-    for (const msg of messages) {
-      if (msg.role === 'assistant' && !msg.reasoning_content) {
-        const c = msg.content;
-        msg.reasoning_content = typeof c === 'string' ? c : ' ';
-      }
+  const data = loadReasoning(convId)?.data || [];
+  let end = data.length;
+  let replies = 0;
+  let matched = 0;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i];
+    if (msg.role !== 'assistant') continue;
+    replies++;
+    const text = typeof msg.content === 'string' ? msg.content : '';
+    const key = replyKey(text, (msg.tool_calls || []).map(tc => tc.function.name));
+    let at = end - 1;
+    while (at >= 0 && data[at].key !== key) at--;
+    if (at >= 0) {
+      end = at;
+      matched++;
+      if (data[at].thought) msg.reasoning_content = data[at].thought;
     }
-    return;
+    // Some reasoning models reject assistant messages without this field.
+    if (!msg.reasoning_content) msg.reasoning_content = text || ' ';
   }
-  // Collect assistant message indices in chronological order
-  const asstIdxs: number[] = [];
-  for (let i = 0; i < messages.length; i++) {
-    if (messages[i].role === 'assistant') asstIdxs.push(i);
-  }
-  // Inject store entries into the LAST N assistant messages
-  // The reasoning store grows in response order (oldest first).
-  // Assistant messages in the request are also chronological.
-  // Each response adds one assistant message, so store[N] corresponds
-  // to the (asstCount - storeLen + N)-th assistant message from the end.
-  const injectCount = Math.min(entry.data.length, asstIdxs.length);
-  const msgOffset = asstIdxs.length - injectCount;
-  const storeOffset = entry.data.length - injectCount;
-  for (let i = 0; i < injectCount; i++) {
-    const msg = messages[asstIdxs[msgOffset + i]];
-    msg.reasoning_content = entry.data[storeOffset + i];
-  }
-  // Old assistant messages (before this session) need a fallback
-  for (let i = 0; i < msgOffset; i++) {
-    const msg = messages[asstIdxs[i]];
-    if (!msg.reasoning_content) {
-      const c = msg.content;
-      msg.reasoning_content = typeof c === 'string' ? c : ' ';
-    }
-  }
+  if (replies > 0) logger.info(`[reasoning] matched ${matched}/${replies} replies`);
 }
 
 let router: Router;
@@ -139,6 +171,7 @@ export function normalizeToolArgs(
 }
 
 export type StreamResponseChunk =
+  | { type: 'done'; finishReason?: string }
   | { type: 'text'; content: string; provider?: string; resolvedModel?: string; sessionId?: string }
   | { type: 'thought'; content: string; provider?: string; resolvedModel?: string; sessionId?: string }
   | { type: 'tool-call'; name: string; args: Record<string, unknown>; provider?: string; resolvedModel?: string }
@@ -168,6 +201,7 @@ export async function* streamResponse(
       stopSequences: mapped.stopSequences,
       providerOptions: mapped.providerOptions,
       requestTimeoutMs: config.requestTimeoutMs,
+      requestedModel: model,
     }, abortSignal, mapped.system);
 
     for await (const chunk of gen) {
@@ -181,6 +215,8 @@ export async function* streamResponse(
       } else if (chunk.type === 'tool-call') {
         const toolName = chunk.name || 'unknown';
         yield { type: 'tool-call', name: toolName, args: normalizeToolArgs(chunk.args || {}, toolName, mapped.tools), provider: prov, resolvedModel: rmodel };
+      } else if (chunk.type === 'done') {
+        yield { type: 'done', finishReason: chunk.finishReason };
       } else if (chunk.type === 'attempt') {
         // A4: surface router's attempt events to the dashboard so failover
         // telemetry is visible. The downstream consumer in index.ts already
@@ -218,6 +254,7 @@ export async function generateResponse(
       topP: mapped.topP,
       stopSequences: mapped.stopSequences,
       providerOptions: mapped.providerOptions,
+      requestedModel: model,
     }, undefined, mapped.system);
 
     let text = '';
@@ -234,3 +271,5 @@ export async function generateResponse(
 
 // Auto-cleanup every 5 minutes
 setInterval(cleanupReasoningStore, 5 * 60 * 1000).unref();
+deleteOldReasoningFiles();
+setInterval(deleteOldReasoningFiles, 24 * 60 * 60 * 1000).unref();

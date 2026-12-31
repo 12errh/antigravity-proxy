@@ -57,7 +57,7 @@ export async function* streamWithThinkingRetry(
       ...(config || {}),
       providerOptions: {
         ...((config as any)?.providerOptions || {}),
-        openai: { ...((config as any)?.providerOptions?.openai || {}), reasoningEffort: 'low' },
+        openai: { ...((config as any)?.providerOptions?.openai || {}), reasoningEffort: 'low', isDefaultEffort: false },
       },
     };
     for await (const chunk of run(retryConfig)) {

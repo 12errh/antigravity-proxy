@@ -15,6 +15,7 @@ import { shellCommand } from './commands/shell.js';
 import { switchCommand } from './commands/switch.js';
 import { removeCommand } from './commands/remove.js';
 import { pathCommand } from './commands/path.js';
+import { loginCommand, logoutCommand } from './commands/login.js';
 
 const pkg = JSON.parse(
   fs.readFileSync(fileURLToPath(new URL('../../package.json', import.meta.url)), 'utf-8'),
@@ -163,6 +164,25 @@ program
   .command('remove')
   .description('Remove proxy artifacts and clean up')
   .action(removeCommand);
+
+program
+  .command('login')
+  .description('Sign in with Claude (Claude Code OAuth — Pro/Max subscription)')
+  .argument('[provider]', 'provider to log in to (claude)', 'claude')
+  .option('--headless', 'copy-code login for machines without a local browser')
+  .option('--no-browser', 'do not open the browser automatically')
+  .option('-f, --force', 'sign in again even if already signed in')
+  .action((provider: string, opts: any) => loginCommand(provider, {
+    headless: !!opts.headless,
+    noBrowser: opts.browser === false,
+    force: !!opts.force,
+  }));
+
+program
+  .command('logout')
+  .description('Sign out of Claude OAuth (removes stored Claude OAuth tokens)')
+  .argument('[provider]', 'provider to log out of (claude)', 'claude')
+  .action((provider: string) => logoutCommand(provider));
 
 /**
  * Entry point, called by bin/cli.js after it has guaranteed a modern Node.

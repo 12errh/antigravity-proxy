@@ -15,7 +15,7 @@ import type { CoreTool } from './mapper.js';
 // ─── Types ─────────────────────────────────────────────────────────────
 
 export interface ToolParamDef {
-  type: 'string' | 'number' | 'boolean' | 'integer' | 'object' | 'array';
+  type: 'string' | 'number' | 'boolean' | 'integer' | 'object' | 'array' | 'any';
   required: boolean;
   description?: string;
   default?: unknown;
@@ -676,10 +676,11 @@ export class ToolCapabilityRegistry {
       for (const [key, prop] of Object.entries(params.properties)) {
         const propObj = prop as Record<string, any>;
         schema.params[key] = {
-          type: propObj.type || 'string',
+          type: typeof propObj.type === 'string' ? propObj.type as ToolParamDef['type'] : 'any',
           required: requiredSet.has(key),
           description: propObj.description,
-          default: propObj.default,
+          // The tool applies its own defaults for optional params.
+          default: requiredSet.has(key) ? propObj.default : undefined,
         };
       }
     }
